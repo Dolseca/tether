@@ -3,3 +3,7 @@ pc/data/
 __pycache__/
 *.pyc
 .venv/
+build/
+dist/
+*.keystore
+*.jks

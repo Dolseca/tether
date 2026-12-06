@@ -38,9 +38,15 @@ def main() -> None:
     hooks = settings.setdefault("hooks", {})
     strip_ours(hooks)
     if "--remove" not in sys.argv:
-        py = Path(sys.executable).as_posix()
+        exe = Path(sys.executable)
+        if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").exists():
+            exe = exe.with_name("python.exe")   # hooks talk over stdin/stdout
+        py = exe.as_posix()
         cmd = f'"{py}" "{HOOK.as_posix()}"'
+        import os
         data_cfg = HOOK.parent.parent / "pc" / "data" / "config.json"
+        if not data_cfg.exists():
+            data_cfg = Path(os.environ.get("TETHER_DATA") or Path(os.environ.get("LOCALAPPDATA", "")) / "Tether" / "data") / "config.json"
         wait = 300
         if data_cfg.exists():
             wait = int(json.loads(data_cfg.read_text(encoding="utf-8")).get("claude_approval_timeout", 300))

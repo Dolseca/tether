@@ -332,6 +332,14 @@
 
       <h2>Pair another device</h2>
       <div class="card center">
+        <p class="hint"><b>Tether phone app:</b> open it, pick this PC, and type the code. Or scan the app QR with the phone's camera.</p>
+        <button class="btn primary" id="pairCodeBtn">Show a pairing code</button>
+        <div id="pairCodeBox" class="hidden">
+          <div class="pair-code" id="pairCode"></div>
+          <p class="hint" id="pairCodeLeft"></p>
+          <img id="pairAppQr" class="qr" alt="QR code for the Tether app">
+        </div>
+        <p class="hint"><b>Any browser:</b> scan this.</p>
         <img id="pairQr" class="qr" alt="Pairing QR code">
         <p class="hint" id="pairUrls"></p>
         <p class="hint">This code gives full control of your PC. Don't share it.</p>
@@ -381,6 +389,7 @@
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
+<script src="/assets/android.js"></script>
 <script src="/assets/app.js"></script>
 <script src="/assets/nova.js"></script>
 </body>

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -33,7 +34,7 @@ import updater
 import voice
 from claude_bridge import ClaudeBridge
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"
@@ -128,6 +129,7 @@ class Tether:
     def public_state(self) -> dict:
         return {
             "version": VERSION, "host": control.stats()["host"], "clips": self.clips,
+            "app": "pc" if os.environ.get("TETHER_APP") else "",
             "claude_events": self.bridge.events[:50],
             "pending": [p.public() for p in self.bridge.pending.values()],
             "runs": [r.summary() for r in reversed(list(self.bridge.runs.values()))],
@@ -263,7 +265,7 @@ def _token_ok(request: web.Request) -> bool:
 @web.middleware
 async def auth_mw(request: web.Request, handler):
     p = request.path
-    if (p.startswith("/api/") or p in ("/ws", "/mcp")) and not _token_ok(request):
+    if (p.startswith("/api/") or p in ("/ws", "/mcp")) and p != "/api/hello" and not _token_ok(request):
         return web.json_response({"error": "not paired: open the pairing link or scan the QR code"}, status=401)
     try:
         resp = await handler(request)
@@ -521,6 +523,71 @@ async def api_settings(request):
         T.cfg["claude_projects"] = projects
     config.save(T.cfg)
     await T.broadcast({"type": "state", "state": T.public_state()})
+    return ok()
+
+
+PAIR = {"code": "", "exp": 0.0, "tries": 0}
+
+
+async def api_hello(request):
+    """Public: lets the phone app find this PC on the Wi-Fi. Says nothing secret."""
+    return web.json_response({"app": "tether", "host": socket.gethostname(), "version": VERSION,
+                              "name": T.cfg["assistant"]["name"]})
+
+
+async def api_pair_code(request):
+    """A 6-digit code, good for 5 minutes, that the phone app trades for the token."""
+    PAIR.update(code=f"{secrets.randbelow(10**6):06d}", exp=time.time() + 300, tries=0)
+    return ok(code=PAIR["code"], expires=PAIR["exp"], app_link=app_link())
+
+
+def app_link(base: str = "") -> str:
+    u = T.urls()
+    from urllib.parse import quote
+    return (f"tether://pair?u={quote(base or u['lan'], safe='')}&t={T.cfg['token']}"
+            + (f"&p={quote(u['public'], safe='')}" if u["public"] else ""))
+
+
+async def pair_claim(request):
+    d = await body(request)
+    code = str(d.get("code", "")).strip()
+    live = PAIR["code"] and time.time() < PAIR["exp"]
+    if not live:
+        await asyncio.sleep(1)
+        return web.json_response({"error": "no pairing code is active: on the PC open Settings > Pair another device > Show a pairing code"}, status=403)
+    if not secrets.compare_digest(code.encode(), PAIR["code"].encode()):
+        PAIR["tries"] += 1
+        if PAIR["tries"] >= 5:
+            PAIR.update(code="", exp=0)
+        await asyncio.sleep(1)
+        return web.json_response({"error": "wrong code"}, status=403)
+    PAIR.update(code="", exp=0)
+    who = str(d.get("device", "a phone"))[:40]
+    await T.broadcast({"type": "toast", "text": f"Paired with {who}"})
+    return web.json_response({"ok": True, "token": T.cfg["token"], "port": T.cfg["port"], "urls": T.urls(),
+                              "host": socket.gethostname(), "name": T.cfg["assistant"]["name"]})
+
+
+async def api_pair_app_qr(request):
+    img = qrcode.make(app_link(request.query.get("base", "")), box_size=8, border=2)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return web.Response(body=buf.getvalue(), content_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+async def api_quit(request):
+    """The Windows app's Quit: stop Claude brains and the hotkey cleanly, then exit."""
+    async def bye():
+        await asyncio.sleep(0.2)
+        T.stop_hotkey()
+        await T.nova.stop_brains()
+        os._exit(0)
+    asyncio.create_task(bye())
+    return ok()
+
+
+async def api_summon(request):
+    await asyncio.to_thread(T.summon)
     return ok()
 
 
@@ -829,6 +896,12 @@ def build_app() -> web.Application:
     r.add_post("/api/test_push", api_test_push)
     r.add_post("/api/settings", api_settings)
     r.add_get("/api/pair.png", api_pair_qr)
+    r.add_get("/api/pair_app.png", api_pair_app_qr)
+    r.add_post("/api/pair/code", api_pair_code)
+    r.add_post("/pair/claim", pair_claim)
+    r.add_get("/api/hello", api_hello)
+    r.add_post("/api/summon", api_summon)
+    r.add_post("/api/quit", api_quit)
     r.add_post("/api/claude/hook", api_claude_hook)
     r.add_post("/api/claude/permission", api_claude_permission)
     r.add_post("/api/claude/decide", api_claude_decide)
@@ -917,7 +990,8 @@ def main():
     mimetypes.add_type("application/manifest+json", ".webmanifest")
     mimetypes.add_type("text/javascript", ".js")
     T = Tether()
-    print_pairing()
+    if not os.environ.get("TETHER_APP"):   # the Windows app shows pairing in its own window
+        print_pairing()
     if "--open" in sys.argv:
         webbrowser.open(f"{T.urls()['local']}/#t={T.cfg['token']}")
     web.run_app(build_app(), host="0.0.0.0", port=T.cfg["port"], print=None)

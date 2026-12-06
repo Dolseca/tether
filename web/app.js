@@ -15,7 +15,8 @@ let state = null;
 let currentRun = null;
 let lastSentHash = store.get("lastSentHash");
 let loadedVersion = null;     // app version this page was loaded with; a newer server means reload
-const canClipboard = !!(window.isSecureContext && navigator.clipboard);
+const ANDROID = !!window.TetherAndroid;     // running inside the Tether phone app
+const canClipboard = !!((window.isSecureContext || ANDROID) && navigator.clipboard);
 const QS = new URLSearchParams(location.search);
 const MINI = QS.get("mini") === "1";   // the small pop-up window opened by the PC shortcut
 if (MINI) document.documentElement.classList.add("mini");
@@ -104,6 +105,7 @@ function readHashToken() {
 }
 function unpair() {
   store.del("token"); token = null;
+  if (ANDROID) { TetherAndroid.unpair(); return; }
   if (ws) ws.close();
   $("#app").classList.add("hidden"); $("#pair").classList.remove("hidden");
 }
@@ -152,8 +154,12 @@ function onMessage(m) {
     case "claude_event":
       state.claude_events.unshift(m.event); renderEvents();
       if (document.hasFocus()) toast(m.event.title);
+      else if (window.tetherNotify && m.event.kind !== "decision") tetherNotify(m.event.title, m.event.message);
       break;
-    case "claude_pending": state.pending.push(m.pending); renderPending(); buzz(); break;
+    case "claude_pending":
+      state.pending.push(m.pending); renderPending(); buzz();
+      if (window.tetherNotify && !document.hasFocus()) tetherNotify("Claude needs your OK", m.pending.detail || m.pending.tool || "");
+      break;
     case "claude_resolved": state.pending = state.pending.filter(p => p.id !== m.id); renderPending(); break;
     case "run_update": {
       const i = state.runs.findIndex(r => r.id === m.run.id);
@@ -616,6 +622,22 @@ $("#updCheck").addEventListener("click", () => guard(() => post("/api/update/che
 $("#updInstall").addEventListener("click", () => guard(() => post("/api/update/install")));
 $("#updAutoCheck").addEventListener("change", (e) => guard(() => post("/api/update/settings", { auto_check: e.target.checked })));
 $("#updAutoInstall").addEventListener("change", (e) => guard(() => post("/api/update/settings", { auto_install: e.target.checked })));
+
+/* ------------------------------------------------------------ pair the phone app */
+let pairTimer = null;
+$("#pairCodeBtn").addEventListener("click", () => guard(async () => {
+  const r = await post("/api/pair/code");
+  $("#pairCode").textContent = r.code.slice(0, 3) + " " + r.code.slice(3);
+  $("#pairAppQr").src = authed("/api/pair_app.png") + "&n=" + r.code;
+  $("#pairCodeBox").classList.remove("hidden");
+  clearInterval(pairTimer);
+  const tick = () => {
+    const left = Math.round(r.expires - Date.now() / 1000);
+    if (left <= 0) { clearInterval(pairTimer); $("#pairCodeBox").classList.add("hidden"); return; }
+    $("#pairCodeLeft").textContent = `Good for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} more. One use.`;
+  };
+  tick(); pairTimer = setInterval(tick, 1000);
+}));
 
 /* ------------------------------------------------------------ start */
 async function start() {

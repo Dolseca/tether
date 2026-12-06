@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tether</title>
+<style>
+  :root { --bg:#070b12; --card:#0e1522; --line:#1d2a3d; --text:#e8f1ff; --muted:#8da3bf; --accent:#38d6ff; --bad:#ff6b7a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 460px; margin: 0 auto; padding: 28px 20px 40px; }
+  .logo { width: 72px; height: 72px; border-radius: 20px; background: linear-gradient(135deg,#6f9bff,#3a5fe0); display:grid; place-items:center; margin: 8px auto 14px; box-shadow: 0 0 40px #38d6ff33; }
+  h1 { text-align: center; font-size: 26px; margin: 0 0 4px; letter-spacing: .5px; }
+  .sub { text-align: center; color: var(--muted); margin: 0 0 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin: 0 0 14px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); margin: 0 0 10px; }
+  .pc { display:flex; align-items:center; gap:12px; width:100%; text-align:left; padding:12px; margin:0 0 8px; border-radius:14px; border:1px solid var(--line); background:#0a111c; color:var(--text); font:inherit; }
+  .pc.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pc b { display:block; } .pc small { color: var(--muted); }
+  .dot { width:10px; height:10px; border-radius:50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); flex: none; }
+  input { width:100%; padding:13px 14px; border-radius:12px; border:1px solid var(--line); background:#0a111c; color:var(--text); font:inherit; outline:none; }
+  input:focus { border-color: var(--accent); }
+  #code { font: 700 30px/1 ui-monospace, Consolas, monospace; letter-spacing: 10px; text-align:center; }
+  button.main { width:100%; padding:14px; border:0; border-radius:14px; background: var(--accent); color:#021018; font:700 16px system-ui, sans-serif; margin-top:12px; }
+  button.ghost { width:100%; padding:12px; border:1px solid var(--line); border-radius:14px; background:transparent; color:var(--text); font:inherit; margin-top:10px; }
+  button:disabled { opacity:.5; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .err { color: var(--bad); min-height: 1.2em; font-size: 14px; margin: 10px 0 0; }
+  .spin { width:22px; height:22px; border-radius:50%; border:3px solid #38d6ff33; border-top-color: var(--accent); animation: r 0.9s linear infinite; display:inline-block; vertical-align:middle; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  .hidden { display:none !important; }
+  ol { padding-left: 20px; margin: 6px 0 0; color: var(--muted); font-size: 14px; } li { margin: 4px 0; }
+  .center { text-align:center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo"><svg width="44" height="44" viewBox="0 0 64 64"><rect x="11" y="18" width="20" height="28" rx="4" fill="none" stroke="#fff" stroke-width="4"/><rect x="33" y="22" width="22" height="16" rx="3" fill="none" stroke="#fff" stroke-width="4"/><path d="M27 32h10" stroke="#fff" stroke-width="4" stroke-linecap="round"/></svg></div>
+  <h1>Tether</h1>
+  <p class="sub" id="sub">Connect this phone to your PC</p>
+
+  <!-- pairing -->
+  <section id="pairView">
+    <div class="card">
+      <h2>1 · Your PC</h2>
+      <div id="pcs"></div>
+      <p class="muted" id="scanMsg"><span class="spin"></span>&nbsp; Looking for Tether on this Wi-Fi…</p>
+      <button class="ghost" id="rescan">Search again</button>
+      <details style="margin-top:10px">
+        <summary class="muted">Type the address instead</summary>
+        <div style="margin-top:10px">
+          <input id="addr" placeholder="192.168.1.20 or a pairing link" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="ghost" id="addrGo">Connect</button>
+        </div>
+      </details>
+    </div>
+
+    <div class="card" id="codeCard">
+      <h2>2 · Pairing code</h2>
+      <p class="muted" style="margin-top:0">On the PC: open Tether, go to <b>Settings → Pair another device → Show a pairing code</b>.</p>
+      <input id="code" inputmode="numeric" maxlength="7" placeholder="000000" autocomplete="one-time-code">
+      <button class="main" id="pairBtn" disabled>Pair</button>
+      <p class="err" id="err"></p>
+    </div>
+
+    <div class="card">
+      <h2>No Tether on the PC yet?</h2>
+      <ol>
+        <li>On the PC, download <b>Tether-PC.zip</b> from github.com/Dolseca/tether/releases.</li>
+        <li>Unzip it and run <b>Install Tether</b>.</li>
+        <li>Phone and PC on the same Wi-Fi, then come back here.</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- PC not answering -->
+  <section id="offlineView" class="hidden">
+    <div class="card center">
+      <p id="offMsg"><span class="spin"></span>&nbsp; Reaching <b id="offHost">your PC</b>…</p>
+      <p class="muted hidden" id="offHelp"></p>
+      <button class="main" id="retry">Try again</button>
+      <button class="ghost" id="repair">Pair again</button>
+    </div>
+  </section>
+
+  <!-- tether:// link -->
+  <section id="linkView" class="hidden">
+    <div class="card center">
+      <p><span class="spin"></span>&nbsp; Connecting to your PC…</p>
+      <p class="err" id="linkErr"></p>
+      <button class="ghost hidden" id="linkBack">Pair another way</button>
+    </div>
+  </section>
+
+  <p class="muted center" id="ver"></p>
+</main>
+<script>
+"use strict";
+const A = window.TetherAndroid;
+const $ = (s) => document.querySelector(s);
+const found = new Map();
+let chosen = "";
+const st = JSON.parse(A.pairState() || "{}");
+$("#ver").textContent = "App version " + (st.version || "?");
+
+function show(view) {
+  for (const v of ["pairView", "offlineView", "linkView"]) $("#" + v).classList.toggle("hidden", v !== view);
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+/* --- called by the app --- */
+window.onFound = (base, h) => {
+  if (found.has(base)) return;
+  found.set(base, h);
+  const b = document.createElement("button");
+  b.className = "pc"; b.dataset.base = base;
+  b.innerHTML = `<span class="dot"></span><span><b>${esc(h.host || "PC")}</b><small>${esc(base.replace("http://", ""))} · Tether ${esc(h.version || "")}</small></span>`;
+  b.addEventListener("click", () => pick(base));
+  $("#pcs").append(b);
+  if (found.size === 1) pick(base);
+};
+window.pick = (base) => {
+  chosen = base;
+  document.querySelectorAll(".pc").forEach((b) => b.classList.toggle("sel", b.dataset.base === base));
+  $("#code").focus();
+  updateBtn();
+};
+window.onScanDone = () => {
+  $("#scanMsg").innerHTML = found.size ? "Pick your PC, then type its code." :
+    "No PC found. Is Tether running on it, and is this phone on the same Wi-Fi? You can also type its address.";
+  $("#rescan").disabled = false;
+};
+window.onClaimError = (msg) => {
+  if (!$("#linkView").classList.contains("hidden")) { $("#linkErr").textContent = msg; $("#linkBack").classList.remove("hidden"); return; }
+  $("#err").textContent = msg; $("#pairBtn").disabled = false; $("#pairBtn").textContent = "Pair";
+};
+window.onReconnectFailed = () => {
+  $("#offMsg").innerHTML = `Can't reach <b>${esc(st.host || "your PC")}</b>.`;
+  $("#offHelp").textContent = "Make sure the PC is on, Tether is running, and this phone is on the same Wi-Fi (or Tailscale is on). Trying again every 15 seconds.";
+  $("#offHelp").classList.remove("hidden");
+  $("#retry").disabled = false;
+  clearTimeout(window._rt); window._rt = setTimeout(reconnect, 15000);
+};
+
+/* --- pairing --- */
+function scan() {
+  $("#rescan").disabled = true;
+  $("#scanMsg").innerHTML = '<span class="spin"></span>&nbsp; Looking for Tether on this Wi-Fi…';
+  A.scan();
+}
+function updateBtn() { $("#pairBtn").disabled = !(chosen && $("#code").value.replace(/\D/g, "").length === 6); }
+$("#code").addEventListener("input", () => { $("#err").textContent = ""; updateBtn(); if (!$("#pairBtn").disabled) $("#pairBtn").click(); });
+$("#pairBtn").addEventListener("click", () => {
+  $("#pairBtn").disabled = true; $("#pairBtn").textContent = "Pairing…"; $("#err").textContent = "";
+  A.claim(chosen, $("#code").value);
+});
+$("#rescan").addEventListener("click", scan);
+$("#addrGo").addEventListener("click", () => { $("#err").textContent = ""; A.manual($("#addr").value); });
+$("#linkBack").addEventListener("click", () => { location.hash = ""; start(); });
+
+/* --- offline --- */
+function reconnect() {
+  $("#retry").disabled = true;
+  $("#offMsg").innerHTML = `<span class="spin"></span>&nbsp; Reaching <b>${esc(st.host || "your PC")}</b>…`;
+  A.reconnect();
+}
+$("#retry").addEventListener("click", () => { clearTimeout(window._rt); reconnect(); });
+$("#repair").addEventListener("click", () => { if (confirm("Forget this PC and pair again?")) A.forget(); });
+
+function start() {
+  const mode = location.hash.slice(1);
+  if (mode === "offline" && st.paired) { show("offlineView"); $("#sub").textContent = "Your PC isn't answering"; reconnect(); }
+  else if (mode === "linking") { show("linkView"); }
+  else { show("pairView"); scan(); }
+}
+start();
+</script>
+</body>
+</html>

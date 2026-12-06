@@ -14,7 +14,16 @@ import sys
 import urllib.request
 from pathlib import Path
 
-DATA = Path(os.environ.get("TETHER_DATA", Path(__file__).resolve().parent.parent / "pc" / "data"))
+def _data_dir() -> Path:
+    if os.environ.get("TETHER_DATA"):
+        return Path(os.environ["TETHER_DATA"])
+    beside = Path(__file__).resolve().parent.parent / "pc" / "data"     # running from a download / git clone
+    if (beside / "config.json").exists():
+        return beside
+    return Path(os.environ.get("LOCALAPPDATA", "")) / "Tether" / "data"  # the Windows app
+
+
+DATA = _data_dir()
 
 
 def main() -> None:

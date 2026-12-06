@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- GitHub "owner/repository" the app fetches new versions from. Empty turns in-app updates off. -->
+    <string name="update_repo" translatable="false">Dolseca/tether</string>
+</resources>

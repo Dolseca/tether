@@ -5,7 +5,8 @@
 const NOVA_ORIGIN = Math.random().toString(36).slice(2, 10);
 const NOVA_DEVICE = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? "pc" : "phone";
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const canListen = !!(SR && window.isSecureContext);
+const PC_APP = QS.get("app") === "pc";   // inside Tether.exe: WebView2 has no speech recogniser, the Nova pop-up (Edge) listens
+const canListen = !!(SR && (window.isSecureContext || window.TetherAndroid)) && !PC_APP;
 const SERVER_VOICE = MINI;     // the mini window speaks through the PC speakers (no autoplay limits)
 
 let novaState = "idle";        // idle | listening | thinking | speaking
@@ -274,6 +275,7 @@ function toggleListen() {
   unlockAudio();
   if (speaking || serverSpeaking) stopSpeaking();
   if (novaState === "listening") { recog && recog.stop(); return; }
+  if (PC_APP) { post("/api/summon").catch(() => {}); return; }
   if (!canListen) { $("#novaInput").focus(); toast("Use your keyboard's mic to talk (voice input needs HTTPS — see Settings)."); return; }
   startListening();
 }

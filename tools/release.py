@@ -4,8 +4,11 @@
     python tools/release.py "Big new feature" --minor               (3.0.1 -> 3.1.0)
     python tools/release.py "Rewrite" --major                       (3.1.0 -> 4.0.0)
 
-It raises VERSION in pc/server.py, commits everything, tags, pushes and creates the GitHub release.
-Needs git and the GitHub CLI (gh) signed in.
+It raises VERSION in pc/server.py, builds the phone app (dist/Tether.apk) and the Windows app
+(dist/Tether-PC.zip), commits everything, tags, pushes and creates the GitHub release with both files.
+Every copy then updates itself: the PC app, the phone app, and copies running from source.
+Needs git, the GitHub CLI (gh) signed in, and the build tools build-android.ps1 / build-pc.ps1 use.
+  --no-apps   publish without building the apps (source-only release)
 """
 import os
 import re
@@ -48,12 +51,21 @@ def main():
     SERVER.write_text(src.replace(m.group(0), f'VERSION = "{new}"'), encoding="utf-8")
     tag = f"v{new}"
     print(f"Releasing {tag}")
+    assets = []
+    if "--no-apps" not in sys.argv:
+        for script, out in (("build-android.ps1", "dist/Tether.apk"), ("build-pc.ps1", "dist/Tether-PC.zip")):
+            print(f"Building {out}")
+            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / script)], cwd=ROOT)
+            if r.returncode != 0:
+                SERVER.write_text(src, encoding="utf-8")   # put the old version back
+                sys.exit(f"{script} failed; nothing was published")
+            assets.append(str(ROOT / out))
     run("git", "add", "-A")
     if run("git", "status", "--porcelain", capture=True):
         run("git", "commit", "-q", "-m", f"Tether {new}: {notes}")
     run("git", "tag", "-a", tag, "-m", notes)
     run("git", "push", "-q", "origin", "HEAD", "--tags")
-    run(gh_path(), "release", "create", tag, "--title", f"Tether {new}", "--notes", notes, "--latest")
+    run(gh_path(), "release", "create", tag, *assets, "--title", f"Tether {new}", "--notes", notes, "--latest")
     print(f"Done. Installed copies will update to {new} within a few hours (or now from Settings > Updates).")
 
 

@@ -96,7 +96,7 @@ def load() -> dict:
     CLIPS_DIR.mkdir(parents=True, exist_ok=True)
     cfg = {}
     if CONFIG_PATH.exists():
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
     cfg = _merge(DEFAULTS, cfg)
     changed = not CONFIG_PATH.exists()
     if not cfg["token"]:

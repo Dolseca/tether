@@ -313,3 +313,7 @@ html.mini .askbar { bottom: 8px; }
 .upd-status.new { color: var(--accent); }
 .upd-notes { white-space: pre-wrap; max-height: 160px; overflow: auto; }
 .bottom button.has-update::after { content: ""; position: absolute; top: 10px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+
+/* pairing code for the phone app */
+.pair-code { font: 700 40px/1.1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 6px; margin: 12px 0 4px; color: var(--accent); }
+#pairCodeBox .qr { margin-top: 6px; }

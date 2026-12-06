@@ -11,10 +11,17 @@
 - **PC dashboard.** CPU, RAM, disk, uptime, a live view of the screen, running apps (with End), lock, screen off, sleep, restart, shut down (30 s delay, with Cancel).
 - **Find my phone / Find my PC.** Make either device ring or beep.
 
-The phone app is a web app served by the PC. It works on **Android and iPhone** and can be installed to the home screen. Push notifications use [ntfy](https://ntfy.sh), a free open-source notification app.
+Two real apps, both free, both **update themselves** from this repo's releases:
+
+| | Download | What it is |
+|---|---|---|
+| **Windows** | [Tether-PC.zip](https://github.com/Dolseca/tether/releases/latest/download/Tether-PC.zip) | Tether.exe with its own Python inside: a window, a tray icon, starts with Windows. Nothing else to install. |
+| **Android** | [Tether.apk](https://github.com/Dolseca/tether/releases/latest/download/Tether.apk) | The phone app: finds your PC on the Wi-Fi, pairs with a 6-digit code, real microphone for Nova, "Share → Send to PC" from any app, notifications. |
+
+iPhone (or any browser) can still use Tether as a web app: scan the QR code in Settings. Push notifications when the app is closed use [ntfy](https://ntfy.sh), a free open-source notification app.
 
 ```
- Phone (Tether web app + ntfy app)  <── home Wi-Fi or Tailscale ──>  PC (python server.py)
+ Phone (Tether app + ntfy app)  <── home Wi-Fi or Tailscale ──>  PC (Tether.exe → server.py)
                                                                         ├─ Windows clipboard
                                                                         ├─ mouse / keyboard / power
  ntfy.sh  <── push alerts ──────────────────────────────────────────── ├─ Claude Code hooks
@@ -57,23 +64,33 @@ Tap the glowing orb (or the mic) and talk, or type. On the PC, press **Ctrl+Alt+
 
 **HUD:** the **HUD** button opens a full-screen sci-fi dashboard: the orb, a big clock, weather, live CPU/memory/disk/battery rings, reminders, to-dos and Claude activity. Nice on a second monitor or an old tablet.
 
-> Voice input uses the browser's speech recognition, which needs a secure page: open Tether over **HTTPS (Tailscale, below)** on the phone, or at `http://localhost:8765` on the PC. On plain home Wi‑Fi, use the microphone key on your phone keyboard instead.
+> Voice input: the **Android app** uses the phone's own speech recogniser, so the mic works on plain home Wi-Fi. In the **PC app**, the mic (and Ctrl+Alt+N) opens the small Nova window, which listens. In a phone *browser*, voice needs a secure page (HTTPS through Tailscale, below); otherwise use the mic key on the keyboard.
 
 ---
 
-## Setup (about 5 minutes)
+## Setup (about 3 minutes)
 
-You need Windows 10/11 and [Python 3.10+](https://www.python.org/downloads/) (tick "Add python.exe to PATH").
+### On the PC (Windows 10/11)
+1. Download **[Tether-PC.zip](https://github.com/Dolseca/tether/releases/latest/download/Tether-PC.zip)** and unzip it.
+2. Double-click **Install Tether**. It installs to your user folder (no admin needed), adds Start menu and desktop shortcuts, turns on start-with-Windows and connects Claude Code's alerts. Tether opens.
+3. The first time, Windows may ask whether Tether can use the network: allow **Private networks** so your phone can reach it.
 
-1. Download the latest version from [Releases](https://github.com/Dolseca/tether/releases/latest) (**Source code (zip)**), unzip it somewhere permanent (e.g. `C:\Tether`), or `git clone https://github.com/Dolseca/tether`.
-2. In the `tether` folder, run:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File setup.ps1
-   ```
-   It installs the Python packages, creates your secret pairing code, and asks whether to add the Claude Code hooks, a firewall rule (home network only) and start-with-Windows.
-3. Double-click **start-tether.bat**. A QR code appears and Tether opens in your PC browser.
-4. On your phone (same Wi-Fi), **scan the QR code** with the camera. Tether opens and pairs.
-5. Optional but recommended: in the browser menu choose **Add to Home screen / Install app**.
+Closing the window keeps Tether running in the tray (right-click the icon for *Talk to Nova*, *Start with Windows*, *Restart*, *Quit*). Your settings live in `%LOCALAPPDATA%\Tether\data`.
+
+### On the phone (Android)
+1. Download **[Tether.apk](https://github.com/Dolseca/tether/releases/latest/download/Tether.apk)** on the phone and open it (allow "install unknown apps" for your browser when asked).
+2. Open Tether. It looks for your PC on the Wi-Fi and lists it.
+3. On the PC: **Settings → Pair another device → Show a pairing code**. Type the 6 digits on the phone. Done.
+
+(You can also scan the "Tether app" QR code under the pairing code with the phone camera, or type the PC's address.) If the PC's address changes, the app finds it again by itself.
+
+**Share → Send to PC** from any app: text and links land on the PC clipboard, a photo lands on the PC clipboard as an image, other files are saved in `Downloads\Tether` on the PC.
+
+### iPhone / any browser
+Scan the browser QR code in Settings (same Wi-Fi). Optional: **Add to Home screen**.
+
+### Run from source instead (developers)
+Needs [Python 3.10+](https://www.python.org/downloads/). `git clone https://github.com/Dolseca/tether`, run `powershell -ExecutionPolicy Bypass -File setup.ps1`, then **start-tether.bat**.
 
 ### Phone notifications (free)
 1. Install **ntfy** ([Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy) · [F-Droid](https://f-droid.org/packages/io.heckel.ntfy/) · [iPhone](https://apps.apple.com/app/ntfy/id1625396347)).
@@ -105,9 +122,11 @@ Add your project folders in **Settings → Claude projects**, then use the **Cla
 "Continue last run" resumes the same conversation.
 
 ### Updates (automatic)
-Tether checks GitHub for a new release every few hours. When there is one, Settings → **Updates** shows what's new, and Nova tells you. By default it **installs itself** the next time nothing is running (no question in progress, no Claude task, no pending approval), then restarts; open phones reload the new app by themselves. Your settings, pairing, memory, lists and history (`pc/data/`) are kept. You can also say *"Nova, check for updates"* or *"update yourself"*, or turn automatic installs off in Settings.
+Both apps check GitHub for a new release every few hours.
 
-A `git clone` updates with `git pull --ff-only`, so local changes are never overwritten.
+- **PC:** Settings → **Updates** shows what's new, and Nova tells you. By default it **installs itself** the next time nothing is running (no question in progress, no Claude task, no pending approval): it downloads the new Tether-PC.zip, closes, swaps the files and opens again. Your settings, pairing, memory, lists and history are kept. You can also say *"Nova, check for updates"* or *"update yourself"*, or turn automatic installs off in Settings.
+- **Phone:** the app updates itself when you open it (Android may ask you to confirm once). Settings → *check for an app update* checks right away.
+- A source copy updates its files from the release; a `git clone` uses `git pull --ff-only`, so local changes are never overwritten.
 
 **Publishing a new version** (for the maintainer): commit nothing by hand, just run
 
@@ -115,7 +134,7 @@ A `git clone` updates with `git pull --ff-only`, so local changes are never over
 python tools/release.py "What's new in this version"
 ```
 
-It raises the version (`--minor` / `--major` for bigger steps), commits, pushes and creates the GitHub release that every copy updates to.
+It raises the version (`--minor` / `--major` for bigger steps), builds **Tether.apk** (`build-android.ps1`: JDK + Android SDK, no Gradle) and **Tether-PC.zip** (`build-pc.ps1`: embeddable Python + the C# compiler that ships with Windows), commits, pushes and creates the GitHub release with both files, which every copy updates to. The APK signing key is kept outside the repo in `%USERPROFILE%\.tether\tether-release.keystore`: back it up, because phones only accept updates signed with the same key.
 
 ---
 
@@ -136,10 +155,12 @@ On home Wi-Fi Tether works out of the box. To reach your PC from anywhere, and t
 |---|---|---|
 | PC → phone clipboard | Shows instantly in the list; tap **Copy** | Copied **automatically** while Tether is open |
 | Phone → PC clipboard | Paste in the box, or send a photo | **Send my clipboard** reads it for you; option to send on open |
-| Phone share menu ("Share → Tether") | – | Android, installed app |
-| Install as app | Add to Home screen (shortcut) | Full app install |
+| Voice input | Android app ✓ · browser: keyboard mic | ✓ |
+| Phone share menu ("Share → Send to PC") | Android app ✓ | Android app ✓ |
+| Install as app | Android app · iPhone: Add to Home screen | same |
 
 - **No app can read your phone's clipboard in the background.** Android 10+ and iOS block it for every app (including KDE Connect and Microsoft Phone Link). Tether gives you the fastest legal paths: the share menu, **Send my clipboard**, and auto-send when you open the app.
+- The Android app copies PC clipboard items onto the phone automatically while it's open; Android doesn't let any app read the clipboard in the background.
 - iPhone: no share-menu target for web apps; everything else works.
 - Copying **files** in Explorer shows them on the phone as downloads (up to 20 at a time). They aren't kept after a restart.
 
@@ -151,11 +172,12 @@ On home Wi-Fi Tether works out of the box. To reach your PC from anywhere, and t
 - Her voice is generated by Microsoft's online speech service (the text of each reply is sent there). Choose "This device's own voice (offline)" in Settings to avoid that.
 - Voice input uses your browser's speech service (Google on Chrome/Edge, Apple on Safari). With "Hey Nova" turned on, the PC page listens continuously while it's open, so audio goes to that service the whole time; leave it off if you'd rather not.
 - Weather comes from wttr.in (it sees your city, or guesses it from your internet address).
-- Everything else (clipboard, files, memory, reminders, history) stays on your PC in `pc/data/`.
+- Everything else (clipboard, files, memory, reminders, history) stays on your PC in `%LOCALAPPDATA%\Tether\data` (the app) or `pc/data/` (from source).
+- The Android app talks only to your PC and to GitHub (for its updates). Finding your PC means asking each address on your own Wi-Fi "are you Tether?"; nothing leaves your network.
 
 ## Security
 
-- The pairing code in the QR gives **full control of your PC**. It lives only in `pc/data/config.json` (git-ignored) and on paired devices. Don't share screenshots of the QR. To revoke every device: delete `"token"` from `config.json` and restart; a new one is generated.
+- The pairing code in the QR gives **full control of your PC**. It lives only in `config.json` in the data folder (git-ignored) and on paired devices. The 6-digit phone code works once, for 5 minutes, and dies after 5 wrong tries. Don't share screenshots of the QR. To revoke every device: delete `"token"` from `config.json` and restart; a new one is generated.
 - The firewall rule only opens the port on **private** networks.
 - Only you can add **quick actions** (in `config.json`). The phone can't run arbitrary commands.
 - Shutdown/restart wait 30 s and can be cancelled. Power and End-process can be turned off (`allow_power`, `allow_kill_process`).
@@ -202,7 +224,11 @@ pc/            Python server (aiohttp)
   updater.py   Auto-update from GitHub releases
   voice.py     Neural text-to-speech (edge-tts), PC speaker playback
   clipboard_win.py, control.py, claude_bridge.py, push.py, config.py
-web/           The app (plain HTML/CSS/JS, no build step): app.js, nova.js (voice, orb, HUD, wake word), PWA files
+web/           The app (plain HTML/CSS/JS, no build step): app.js, nova.js (voice, orb, HUD, wake word),
+               android.js (bridges the Android app's mic, clipboard and notifications), PWA files
+android/       The Android app (Java, no Gradle): WebView shell, pairing screen, share target, self-updater
+desktop/       The Windows app: Tether.exe (C#, WebView2), installer, update swap script
+build-android.ps1 / build-pc.ps1   Build dist/Tether.apk and dist/Tether-PC.zip
 tests/         e2e_test.py: end-to-end test against a running server
 hooks/         Claude Code hook script + installer
 tools/         release.py: publish a new version
@@ -217,11 +243,13 @@ setup.ps1      One-time setup;  start-tether.bat  starts the server
 - **No voice on the phone:** tap anything in the app once first (browsers block sound until you do), and check *Speak replies* is ticked.
 - **Shortcut does nothing:** another app may own it; Settings shows "Not active". Pick another combination (e.g. `ctrl+alt+j`).
 - **"Hey Nova" misses you:** the page must be open (it can be in the background) and the mic allowed. Say the name clearly, then pause or keep talking.
-- **Started twice:** if Tether starts with Windows, don't also run `start-tether.bat` (the port is in use). Open `http://localhost:8765` instead; the pairing QR is in Settings.
+- **Started twice:** don't run `start-tether.bat` (source) and the Tether app at the same time: they share port 8765, and the app would attach to the other copy.
+- **Phone app can't find the PC:** both on the same Wi-Fi? Windows network *Private*, and Tether allowed through the firewall? Type the PC's address (Settings shows it) under *Type the address instead*.
+- **PC app shows "Tether couldn't start":** the log is in `%LOCALAPPDATA%\Tether\server.log`; use the tray icon's *Restart Tether*.
 
 ## Ideas for later
 
-Offline wake word that works with the page closed, fully offline voice (Piper), native Android wrapper (for a background share/quick-settings tile), notification mirroring from phone to PC, SMS from PC, macOS/Linux PC support, multiple PCs.
+Offline wake word that works with the app closed, fully offline voice (Piper), alerts in the Android app without ntfy (a background connection), quick-settings tile, notification mirroring from phone to PC, SMS from PC, macOS/Linux PC support, multiple PCs.
 
 ## Licence
 
