@@ -366,6 +366,7 @@ namespace Tether
             if (File.Exists(Path.Combine(Program.UpdateDir, "swap.pending")))
             {
                 Program.Log("server closed for an update: handing over to swap.ps1");
+                StartSwap();
                 Quit(false);
                 return;
             }
@@ -380,6 +381,26 @@ namespace Tether
             ready = false;
             ShowMessage("Restarting Tether…", "", false);
             StartServer();
+        }
+
+        /** Starts swap.ps1 too, in case the server's own launch of it failed (it runs only once either way). */
+        static void StartSwap()
+        {
+            try
+            {
+                var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                    File.ReadAllText(Path.Combine(Program.UpdateDir, "swap.pending"), Encoding.UTF8));
+                string script = Path.Combine(Program.UpdateDir, "swap.ps1");
+                if (!File.Exists(script) || !d.ContainsKey("src") || !d.ContainsKey("dest")) return;
+                var psi = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\" -ServerPid " + Convert.ToInt32(d["pid"])
+                    + " -Src \"" + d["src"] + "\" -Dest \"" + d["dest"] + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Program.UpdateDir;
+                Process.Start(psi);
+            }
+            catch (Exception ex) { Program.Log("couldn't start swap.ps1: " + ex.Message); }
         }
 
         void ShowMessage(string title, string detail, bool retry)

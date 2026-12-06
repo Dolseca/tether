@@ -62,7 +62,8 @@ def main():
             assets.append(str(ROOT / out))
     run("git", "add", "-A")
     if run("git", "status", "--porcelain", capture=True):
-        run("git", "commit", "-q", "-m", f"Tether {new}: {notes}")
+        run("git", "commit", "-q", "-m", f"Tether {new}", "-m", notes,
+            "-m", "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
     run("git", "tag", "-a", tag, "-m", notes)
     run("git", "push", "-q", "origin", "HEAD", "--tags")
     run(gh_path(), "release", "create", tag, *assets, "--title", f"Tether {new}", "--notes", notes, "--latest")

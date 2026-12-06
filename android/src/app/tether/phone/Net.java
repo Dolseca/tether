@@ -65,7 +65,12 @@ final class Net {
     }
 
     static Resp get(String url, String token, int timeoutMs) throws Exception {
+        return get(url, token, timeoutMs, Math.max(timeoutMs, 15000));
+    }
+
+    static Resp get(String url, String token, int timeoutMs, int readMs) throws Exception {
         HttpURLConnection con = open(url, timeoutMs);
+        con.setReadTimeout(readMs);
         try {
             if (token != null) con.setRequestProperty("X-Tether-Token", token);
             int st = con.getResponseCode();
@@ -161,7 +166,7 @@ final class Net {
     /** Is there a Tether server at base? Returns its /api/hello answer, or null. */
     static JSONObject hello(String base, int timeoutMs) {
         try {
-            Resp r = get(base + "/api/hello", null, timeoutMs);
+            Resp r = get(base + "/api/hello", null, timeoutMs, timeoutMs + 1500);
             if (r.status != 200) return null;
             JSONObject j = r.json();
             return "tether".equals(j.optString("app")) ? j : null;

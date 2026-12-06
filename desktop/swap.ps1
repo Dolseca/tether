@@ -12,6 +12,10 @@ function Our-Processes {
     }
 }
 
+# only one swap at a time (the server and Tether.exe may both start this script)
+$lock = Join-Path $PSScriptRoot 'swap.lock'
+try { $lockFile = [IO.File]::Open($lock, 'OpenOrCreate', 'ReadWrite', 'None') } catch { exit 0 }
+if (-not (Test-Path (Join-Path $PSScriptRoot 'swap.pending'))) { $lockFile.Dispose(); exit 0 }   # already done
 Log "update: $Src -> $Dest (server $ServerPid)"
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $deadline) {
@@ -28,5 +32,7 @@ $rc = $LASTEXITCODE
 Log "robocopy exit $rc"
 Remove-Item (Join-Path $PSScriptRoot 'swap.pending') -Force -ErrorAction SilentlyContinue
 if ($rc -lt 8) { Remove-Item $Src -Recurse -Force -ErrorAction SilentlyContinue }
+$lockFile.Dispose()
+Remove-Item $lock -Force -ErrorAction SilentlyContinue
 Start-Process (Join-Path $Dest 'Tether.exe')
 Log "started the new Tether"

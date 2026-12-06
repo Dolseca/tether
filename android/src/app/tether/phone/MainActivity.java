@@ -235,6 +235,13 @@ public class MainActivity extends Activity {
 
     private class Chrome extends WebChromeClient {
         @Override
+        public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+            if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR)
+                android.util.Log.w("Tether", m.message() + " @" + m.sourceId() + ":" + m.lineNumber());
+            return true;
+        }
+
+        @Override
         public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
             if (fileCb != null) fileCb.onReceiveValue(null);
             fileCb = cb;
@@ -452,7 +459,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ the bridge
     /** window.TetherAndroid. Pairing calls work only on the built-in setup screen; phone calls only on your PC's page. */
-    private class Bridge {
+    public final class Bridge {
         // --- setup screen
         @JavascriptInterface
         public String pairState() {

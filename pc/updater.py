@@ -49,6 +49,11 @@ class Updater:
         self.busy = ""            # "", "checking", "installing"
         self.is_git = (ROOT / ".git").exists() and not APP_DIR
         self.packaged = APP_DIR is not None
+        if self.packaged:   # a swap that never happened must not make the app close on every restart
+            try:
+                (update_dir() / "swap.pending").unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @property
     def cfg(self) -> dict:
@@ -168,10 +173,12 @@ class Updater:
                 raise RuntimeError("the download doesn't look like the Tether app")
         swap = src / "swap.ps1" if (src / "swap.ps1").is_file() else APP_DIR / "swap.ps1"
         shutil.copy2(swap, upd / "swap.ps1")
-        (upd / "swap.pending").write_text(str(os.getpid()), encoding="utf-8")
+        # swap.pending tells Tether.exe an update is waiting (it starts swap.ps1 itself if this launch fails)
+        (upd / "swap.pending").write_text(json.dumps({"pid": os.getpid(), "src": str(src), "dest": str(APP_DIR)}), encoding="utf-8")
+        # Windows PowerShell needs a console: a hidden one (CREATE_NO_WINDOW), not a detached process
         subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
                           "-File", str(upd / "swap.ps1"), "-ServerPid", str(os.getpid()), "-Src", str(src), "-Dest", str(APP_DIR)],
-                         cwd=str(upd), creationflags=0x08 | 0x200 | NO_WINDOW, close_fds=True)
+                         cwd=str(upd), creationflags=0x200 | NO_WINDOW, close_fds=True)
         return "staged the new app"
 
     def _git_pull(self) -> str:
