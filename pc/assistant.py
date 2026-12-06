@@ -1,0 +1,1002 @@
+"""Nova: the voice assistant.
+
+Two layers, so it feels instant:
+  1. Instant commands ("volume 30", "pause", "open spotify", "add milk to my shopping list",
+     "focus mode", "set a timer for 5 minutes") run locally in milliseconds, no AI.
+  2. Everything else goes to Claude (your Claude Code login, no API key), kept running in the
+     background. Replies stream in and are spoken sentence by sentence while she's still thinking.
+     "Auto" brain picks the fast model for quick things and a smarter one for harder questions.
+     Claude controls the PC through Tether's own tools (tools.py, served over MCP by mcp.py).
+"""
+import asyncio
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import aiohttp
+from urllib.parse import quote
+
+import config
+import control
+import voice
+
+ASSIST_DIR = config.DATA_DIR / "assistant"
+MEMORY_PATH = config.DATA_DIR / "memory.json"
+LISTS_PATH = config.DATA_DIR / "lists.json"
+ROUTINES_PATH = config.DATA_DIR / "routines.json"
+MODELS = ("auto", "haiku", "sonnet", "opus")
+
+SITES = {
+    "youtube": "https://www.youtube.com", "google": "https://www.google.com", "gmail": "https://mail.google.com",
+    "github": "https://github.com", "netflix": "https://www.netflix.com", "reddit": "https://www.reddit.com",
+    "twitter": "https://x.com", "x": "https://x.com", "instagram": "https://www.instagram.com",
+    "roblox": "https://www.roblox.com", "roblox create": "https://create.roblox.com", "claude": "https://claude.ai",
+    "google drive": "https://drive.google.com", "maps": "https://maps.google.com", "translate": "https://translate.google.com",
+    "whatsapp web": "https://web.whatsapp.com", "facebook": "https://www.facebook.com", "twitch": "https://www.twitch.tv",
+    "spotify web": "https://open.spotify.com", "chatgpt": "https://chatgpt.com", "tiktok": "https://www.tiktok.com",
+}
+
+PERSONALITIES = {
+    "classic": ("Classic", "calm, sharp and slightly witty; warm, confident and efficient, never servile"),
+    "butler": ("Butler", "a polished AI butler with impeccable manners and bone-dry British wit; understated, unflappable, "
+                         "occasionally addresses the user by name"),
+    "bestie": ("Bestie", "upbeat, casual and encouraging, like a close friend; light humour, the odd 'nice!' or 'let's go', "
+                         "celebrates the user's wins"),
+    "sassy": ("Sassy", "playful and cheeky with gentle teasing and quick comebacks, but always genuinely helpful and never mean"),
+    "minimal": ("Minimal", "extremely brief: as few words as possible, no small talk, no pleasantries"),
+}
+
+DEFAULT_ROUTINES = [
+    {"name": "Focus mode", "triggers": ["focus mode", "focus time", "i need to focus"],
+     "steps": ["volume 15", "remind me in 50 minutes to take a break",
+               "say Focus mode on. I'll keep it quiet and nudge you in 50 minutes."]},
+    {"name": "Gaming mode", "triggers": ["gaming mode", "game mode", "game time"],
+     "steps": ["volume 60", "open discord", "say Game mode on. Good luck out there."]},
+    {"name": "Good night", "triggers": ["good night", "goodnight", "going to bed", "night night"],
+     "steps": ["say Good night. Locking up for you.", "volume 10", "wait 4", "lock"]},
+    {"name": "Morning", "triggers": ["morning routine", "start my day"],
+     "steps": ["briefing", "what's on my to-do list", "open gmail"]},
+]
+
+WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "fifteen": 15,
+         "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "sixty": 60, "half an": 0.5}
+NUM = r"(\d+(?:\.\d+)?|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty five|forty|sixty|half an)"
+UNIT = r"(second|sec|minute|min|hour|hr)s?"
+COMPLEX = re.compile(r"\b(explain|why|how (?:does|do|can|would|should|could)|plan|write|draft|compare|analy[sz]e|summari[sz]e|"
+                     r"debug|essay|email|story|poem|step by step|pros and cons|recommend|think (?:hard|harder|carefully)|"
+                     r"research|teach me|difference between|help me (?:with|understand|decide))\b")
+
+
+def now_str() -> str:
+    return datetime.now().strftime("%A %d %B %Y, %H:%M")
+
+
+def spoken_time(ts: float = None) -> str:
+    return datetime.fromtimestamp(ts or time.time()).strftime("%I:%M %p").lstrip("0")
+
+
+def part_of_day() -> str:
+    h = datetime.now().hour
+    return "morning" if 5 <= h < 12 else "afternoon" if h < 17 else "evening" if h < 22 else "night"
+
+
+def to_num(s: str) -> float:
+    return float(s) if re.fullmatch(r"\d+(?:\.\d+)?", s) else WORDS[s]
+
+
+def plural(n, word) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def parse_clock(s: str):
+    """'6', '6 pm', '18:30', '6:30am', 'noon' -> datetime today or tomorrow, or None."""
+    s = s.strip().lower().replace(".", "")
+    if s in ("noon", "midday"):
+        h, mi, ap = 12, 0, None
+    elif s == "midnight":
+        h, mi, ap = 0, 0, None
+    else:
+        m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm|in the morning|in the evening|tonight)?", s)
+        if not m:
+            return None
+        h, mi, ap = int(m[1]), int(m[2] or 0), m[3]
+        if ap in ("pm", "in the evening", "tonight") and h < 12:
+            h += 12
+        elif ap in ("am", "in the morning") and h == 12:
+            h = 0
+        if h > 23 or mi > 59:
+            return None
+    dt = datetime.now().replace(hour=h, minute=mi, second=0, microsecond=0)
+    if dt <= datetime.now():
+        # "at 6" said at 2 pm means 6 pm, not 6 am tomorrow
+        if ap is None and h < 12 and dt + timedelta(hours=12) > datetime.now():
+            dt += timedelta(hours=12)
+        else:
+            dt += timedelta(days=1)
+    return dt
+
+
+# ======================================================================== stored data
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _write_json(path: Path, data) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_memory() -> list:
+    return _read_json(MEMORY_PATH, [])
+
+
+def save_memory(facts: list) -> None:
+    _write_json(MEMORY_PATH, facts[-200:])
+
+
+def load_lists() -> dict:
+    return _read_json(LISTS_PATH, {})
+
+
+def save_lists(lists: dict) -> None:
+    _write_json(LISTS_PATH, {k: v[:200] for k, v in lists.items() if v})
+
+
+def list_name(name: str) -> str:
+    n = re.sub(r"[^\w\s-]", "", name.lower()).strip()
+    n = re.sub(r"^(?:my|the|our)\s+", "", n)
+    n = re.sub(r"\s+list$", "", n).strip()
+    aliases = {"todo": "to-do", "to do": "to-do", "todos": "to-do", "task": "to-do", "tasks": "to-do",
+               "grocery": "shopping", "groceries": "shopping", "shopping": "shopping"}
+    return aliases.get(n, n)[:40] or "to-do"
+
+
+def split_items(text: str) -> list:
+    parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", text.strip().rstrip("."))
+    return [p.strip() for p in parts if p.strip()][:20]
+
+
+def load_routines() -> list:
+    if not ROUTINES_PATH.exists():
+        _write_json(ROUTINES_PATH, DEFAULT_ROUTINES)
+    return _read_json(ROUTINES_PATH, DEFAULT_ROUTINES)
+
+
+def clean_routine(r: dict) -> dict:
+    name = str(r.get("name", "")).strip()[:40]
+    steps = [str(s).strip()[:300] for s in (r.get("steps") or []) if str(s).strip()][:30]
+    triggers = [str(t).strip().lower()[:60] for t in (r.get("triggers") or []) if str(t).strip()][:8]
+    if not name or not steps:
+        raise ValueError("a routine needs a name and at least one step")
+    return {"name": name, "triggers": triggers, "steps": steps}
+
+
+def save_routines(routines: list) -> list:
+    clean = [clean_routine(r) for r in routines][:30]
+    _write_json(ROUTINES_PATH, clean)
+    return clean
+
+
+def _bare(name: str) -> str:
+    return re.sub(r"\b(?:mode|routine)\b", "", name.lower()).strip()
+
+
+def find_routine(t: str):
+    t = t.lower().strip()
+    for r in load_routines():
+        if t in r["triggers"] or t == r["name"].lower() or (_bare(r["name"]) and t == _bare(r["name"])):
+            return r
+    return None
+
+
+# ======================================================================== weather
+_weather_cache: dict = {}
+
+
+async def weather(place: str = "") -> dict:
+    """Free weather from wttr.in (no key). place="" means "where the PC is". Cached 10 minutes."""
+    hit = _weather_cache.get(place)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    url = f"https://wttr.in/{quote(place.strip(), safe='') if place else ''}?format=j1"
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as s:
+        async with s.get(url, headers={"User-Agent": "curl/8"}) as r:
+            d = json.loads(await r.text())
+    cur = d["current_condition"][0]
+    area = d.get("nearest_area", [{}])[0]
+    today = d["weather"][0]
+    w = {
+        "place": (area.get("areaName", [{}])[0].get("value") or place or "here"),
+        "temp_c": int(cur["temp_C"]), "feels_c": int(cur["FeelsLikeC"]),
+        "desc": cur["weatherDesc"][0]["value"].strip(), "humidity": int(cur["humidity"]),
+        "max_c": int(today["maxtempC"]), "min_c": int(today["mintempC"]),
+        "rain_chance": max(int(h.get("chanceofrain", 0)) for h in today.get("hourly", [{"chanceofrain": 0}])),
+    }
+    _weather_cache[place] = (time.time(), w)
+    return w
+
+
+def weather_sentence(w: dict) -> str:
+    s = f"It's {w['temp_c']} degrees and {w['desc'].lower()} in {w['place']}, with a high of {w['max_c']} and a low of {w['min_c']}."
+    if w["rain_chance"] >= 40:
+        s += f" There's a {w['rain_chance']} percent chance of rain, so maybe take an umbrella."
+    return s
+
+
+# ======================================================================== the brain
+PERSONA = """You are {name}, a voice-first personal AI assistant that lives on the user's Windows PC and talks to them through their phone and PC (an app called Tether). Your character: {character}.
+
+How you talk (your replies are read aloud by a text-to-speech voice, sentence by sentence as you write them):
+- Usually 1 to 3 short sentences. Natural spoken language (the user's language if they use another). No markdown, lists, emojis, code blocks or read-out URLs.
+- Lead with the answer or the result. Skip filler like "Certainly!" or "As an AI".
+- Before a slow step (screenshot, web search, file search), you may say a very short line first, like "Let me look." It is spoken right away.
+- If you need to give a link, long text or code, send it with send_to_phone and say you've sent it.
+
+How you act:
+- Use your tools to actually do things on the PC; never claim an action you didn't take. If a tool fails, say so briefly.
+- Ask before anything destructive or hard to undo (shutting down, restarting, closing apps, typing into the focused window, starting a Claude Code task), unless the user clearly asked for exactly that.
+- For questions about the screen, take a screenshot first. For news, prices or facts that change, search the web.
+- Every user message starts with [time | device | PC foreground window]. Use it for reminders ("in 10 minutes", "at 6 pm") and to understand "this", "here" or "what I'm doing".
+- You keep the user's lists (shopping, to-do, anything) and routines (named sequences of commands, like "Focus mode"). Routine steps are plain commands such as "volume 20", "open spotify", "say Hello", "wait 3", or any question for you.
+- Claude Code tasks: start_claude_task runs Claude Code in one of the user's projects in the background; you'll announce when it finishes. Projects: {projects}.
+
+What you know about the user (from your memory; add to it with the remember tool when they tell you something worth keeping):
+{memory}
+"""
+
+
+class Brain:
+    """A Claude Code process kept running between messages (stream-json in and out)."""
+
+    def __init__(self, ctx, model: str):
+        self.ctx = ctx
+        self.model = model
+        self.proc = None
+        self.lock = asyncio.Lock()
+        self.last_used = 0.0
+        self.seen_ts = 0.0        # newest chat message this brain has seen
+        self.stderr_tail = ""
+
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def _start(self):
+        exe = shutil.which("claude")
+        if not exe:
+            raise RuntimeError("Claude Code isn't installed on this PC, so I can only do instant commands.")
+        a = self.ctx.cfg["assistant"]
+        ASSIST_DIR.mkdir(parents=True, exist_ok=True)
+        mcp_path = ASSIST_DIR / "mcp.json"
+        mcp_path.write_text(json.dumps({"mcpServers": {"tether": {
+            "type": "http", "url": f"http://127.0.0.1:{self.ctx.cfg['port']}/mcp",
+            "headers": {"X-Tether-Token": self.ctx.cfg["token"]}}}}), encoding="utf-8")
+        facts = load_memory()
+        character = PERSONALITIES.get(a.get("personality"), PERSONALITIES["classic"])[1]
+        projects = ", ".join(Path(p).name for p in self.ctx.cfg["claude_projects"]) or "none added yet (Settings > Claude projects)"
+        persona = PERSONA.format(name=a["name"], character=character, projects=projects,
+                                 memory="\n".join(f"- {f}" for f in facts) or "- (nothing yet)")
+        web = bool(a.get("web", True))
+        args = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--include-partial-messages",
+                "--model", self.model, "--system-prompt", persona,
+                "--tools", "WebSearch,WebFetch" if web else "",
+                "--mcp-config", str(mcp_path), "--strict-mcp-config",
+                "--setting-sources", "project", "--permission-mode", "dontAsk",
+                "--allowedTools", "mcp__tether,WebSearch,WebFetch" if web else "mcp__tether"]
+        self.proc = await asyncio.create_subprocess_exec(
+            *args, cwd=str(ASSIST_DIR), env=dict(os.environ, TETHER_HEADLESS="1"),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=32 * 1024 * 1024)
+        self.seen_ts = 0.0
+        asyncio.create_task(self._drain_stderr(self.proc))
+
+    async def _drain_stderr(self, proc):
+        async for line in proc.stderr:
+            self.stderr_tail = (self.stderr_tail + line.decode("utf-8", "replace"))[-2000:]
+
+    async def stop(self):
+        if self.running():
+            try:
+                self.proc.stdin.close()
+                await asyncio.wait_for(self.proc.wait(), 5)
+            except Exception:
+                self.proc.kill()
+        self.proc = None
+
+    async def ask(self, content: str, on_step, on_text) -> str:
+        """Sends one message. on_text(delta) gets reply text as it streams; on_text(None) = a text block ended."""
+        async with self.lock:
+            if not self.running():
+                await self._start()
+            self.last_used = time.time()
+            msg = {"type": "user", "message": {"role": "user", "content": content}}
+            self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+            await self.proc.stdin.drain()
+            texts = []
+            deadline = time.time() + 150
+            while True:
+                left = deadline - time.time()
+                if left <= 0:
+                    await self.stop()
+                    return "Sorry, that took too long, so I stopped. Try again?"
+                try:
+                    raw = await asyncio.wait_for(self.proc.stdout.readline(), left)
+                except asyncio.TimeoutError:
+                    continue
+                if not raw:
+                    err = self.stderr_tail.strip().splitlines()[-1:] or ["no details"]
+                    self.proc = None
+                    raise RuntimeError(f"My AI process stopped ({err[0][:200]}).")
+                try:
+                    m = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                t = m.get("type")
+                if t == "stream_event":
+                    ev = m.get("event") or {}
+                    if ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+                        await on_text(ev["delta"].get("text", ""))
+                    elif ev.get("type") == "content_block_stop":
+                        await on_text(None)
+                elif t == "assistant":
+                    for b in (m.get("message") or {}).get("content") or []:
+                        if b.get("type") == "tool_use":
+                            await on_step(tool_label(b.get("name", ""), b.get("input") or {}))
+                        elif b.get("type") == "text" and b.get("text", "").strip():
+                            texts.append(b["text"].strip())
+                elif t == "result":
+                    self.last_used = time.time()
+                    out = " ".join(texts) or (m.get("result") or "").strip()
+                    if m.get("is_error") and not out:
+                        out = "Something went wrong on my side."
+                    return out
+
+
+def tool_label(name: str, args: dict) -> str:
+    n = name.replace("mcp__tether__", "")
+    labels = {
+        "WebSearch": "Searching the web", "WebFetch": "Reading a page", "screenshot": "Looking at your screen",
+        "get_pc_status": "Checking the PC", "get_weather": "Checking the weather", "open_app": "Opening " + str(args.get("name", "an app")),
+        "open_website": "Opening a website", "set_volume": f"Volume {args.get('level', '')}%", "media": "Media: " + str(args.get("action", "")),
+        "set_reminder": "Setting a reminder", "remember": "Remembering that", "send_to_phone": "Sending to your phone",
+        "type_text": "Typing on the PC", "press_keys": "Pressing " + str(args.get("combo", "keys")), "power": "Power: " + str(args.get("action", "")),
+        "claude_code_activity": "Checking Claude Code", "get_clipboard": "Reading the clipboard", "set_clipboard": "Copying to the clipboard",
+        "close_app": "Closing " + str(args.get("name", "an app")), "list_reminders": "Checking reminders",
+        "find_files": "Searching files for " + str(args.get("query", "")), "open_file": "Opening a file",
+        "start_claude_task": "Starting Claude Code", "list_add": "Adding to your " + list_name(str(args.get("list", ""))) + " list",
+        "list_get": "Checking your lists", "list_remove": "Updating your list", "run_routine": "Running " + str(args.get("name", "a routine")),
+        "save_routine": "Saving routine " + str(args.get("name", "")), "find_my_phone": "Ringing your phone",
+        "send_screenshot_to_phone": "Sending a screenshot", "clipboard_history": "Checking clipboard history",
+        "get_active_window": "Checking what's open",
+    }
+    return labels.get(n, n.replace("_", " ").capitalize())
+
+
+class Chunker:
+    """Cuts streamed text into sentence-sized pieces so speech can start before the reply is finished."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.buf = ""
+        self.count = 0
+
+    async def feed(self, delta):
+        if delta is None:
+            return await self.flush()
+        self.buf += delta
+        while True:
+            need = 12 if self.count == 0 else 40
+            cut = None
+            for m in re.finditer(r"[.!?؟][\"')\]]*\s+|\n+", self.buf):
+                if m.end() >= need:
+                    cut = m.end()
+                    break
+            if cut is None:
+                return
+            piece, self.buf = self.buf[:cut].strip(), self.buf[cut:]
+            if piece:
+                self.count += 1
+                await self.emit(piece)
+
+    async def flush(self):
+        piece, self.buf = self.buf.strip(), ""
+        if piece:
+            self.count += 1
+            await self.emit(piece)
+
+
+# ======================================================================== Nova
+class Nova:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.brains: dict = {}
+        self.history: list = []      # chat shown on every device
+        self.reminders: list = []
+        self.last_briefing = 0.0
+        self.auto_briefing_day = ""
+        self.info = False            # set by instant() when its reply is information worth saying in a routine
+        self.pc_queue: asyncio.Queue = None
+        self.pc_speaking = False
+        self.alert_state: dict = {}
+
+    # ------------------------------------------------------------ brains
+    def pick_model(self, text: str) -> str:
+        m = self.ctx.cfg["assistant"].get("model", "auto")
+        if m in ("haiku", "sonnet", "opus"):
+            return m
+        return "sonnet" if len(text) > 180 or COMPLEX.search(text.lower()) else "haiku"
+
+    def brain(self, model: str) -> Brain:
+        if model not in self.brains:
+            self.brains[model] = Brain(self.ctx, model)
+        return self.brains[model]
+
+    async def stop_brains(self):
+        for b in self.brains.values():
+            await b.stop()
+
+    def busy(self) -> bool:
+        return any(b.lock.locked() for b in self.brains.values())
+
+    def context_line(self, device: str) -> str:
+        w = control.active_window()
+        where = f"{w['app']}: {w['title']}" if w["title"] else (w["app"] or "unknown")
+        return f"[{now_str()} | {device} | PC foreground window: {where[:160]}]"
+
+    async def ask_ai(self, text: str, device: str, on_step, on_text, exclude_id: str = "") -> tuple:
+        """Returns (reply, model). Catches the chosen brain up on turns it didn't see (instant commands,
+        the other brain), so the conversation stays continuous."""
+        model = self.pick_model(text)
+        b = self.brain(model)
+        missed = [m for m in self.history if m["ts"] > b.seen_ts and m["id"] != exclude_id][-8:]
+        prefix = ""
+        if missed:
+            lines = [f"{'User' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in missed]
+            prefix = "(Recent conversation you may not have seen:\n" + "\n".join(lines) + ")\n"
+        reply = await b.ask(prefix + self.context_line(device) + " " + text, on_step, on_text)
+        b.seen_ts = time.time()
+        return reply, model
+
+    # ------------------------------------------------------------ chat
+    def _add(self, role: str, text: str, **extra) -> dict:
+        m = {"id": secrets.token_hex(5), "ts": time.time(), "role": role, "text": text, **extra}
+        self.history.append(m)
+        del self.history[:-60]
+        self.ctx.save_state()
+        return m
+
+    async def handle(self, text: str, device: str = "phone", origin: str = "", speak_pc: bool = False) -> None:
+        """Runs one request. Progress, spoken chunks and the reply go to every device over the WebSocket."""
+        text = text.strip()[:4000]
+        if not text:
+            return
+        user_msg = self._add("user", text, device=device)
+        await self.ctx.broadcast({"type": "nova_msg", "msg": user_msg, "origin": origin})
+        await self.ctx.broadcast({"type": "nova_state", "state": "thinking", "origin": origin})
+        steps = []
+        streamed = []
+
+        async def on_step(label):
+            steps.append(label)
+            await self.ctx.broadcast({"type": "nova_step", "label": label, "origin": origin})
+
+        async def emit(piece):
+            streamed.append(piece)
+            await self.ctx.broadcast({"type": "nova_chunk", "text": piece, "origin": origin})
+            if speak_pc:
+                self.say_on_pc(piece, origin)
+
+        chunker = Chunker(emit)
+        model = None
+        try:
+            reply = await self.instant(text, on_step, emit=emit, device=device)
+            fast = reply is not None
+            if not fast:
+                await self.ctx.broadcast({"type": "nova_state", "state": "thinking", "origin": origin, "deep": self.pick_model(text) != "haiku"})
+                reply, model = await self.ask_ai(text, device, on_step, chunker.feed, exclude_id=user_msg["id"])
+                await chunker.flush()
+        except Exception as e:
+            reply, fast = f"{e}", True
+        reply = reply or "Done."
+        if streamed:
+            # anything in the final text that wasn't streamed (rare) still gets said
+            rest = reply
+            for p in streamed:
+                rest = rest.replace(p, "", 1)
+            if len(rest.strip(" .")) > 3 and not fast:
+                await emit(rest.strip())
+        msg = self._add("nova", reply, steps=steps, fast=fast, model=model, streamed=bool(streamed))
+        await self.ctx.broadcast({"type": "nova_msg", "msg": msg, "origin": origin})
+        await self.ctx.broadcast({"type": "nova_state", "state": "idle", "origin": origin})
+        if speak_pc and not streamed:
+            self.say_on_pc(reply, origin)
+        elif not speak_pc and self.ctx.cfg["assistant"].get("speak_on_pc") and device != "pc":
+            self.say_on_pc(reply)
+
+    # ------------------------------------------------------------ PC speakers (a queue, so lines never overlap)
+    def say_on_pc(self, text: str, origin: str = ""):
+        a = self.ctx.cfg["assistant"]
+        text = voice.clean_for_speech(text)
+        if not text:
+            return
+        if self.pc_queue is None:
+            self.pc_queue = asyncio.Queue()
+            asyncio.create_task(self._pc_worker())
+        task = asyncio.create_task(voice.synth(text, a["voice"], a["rate"], a["pitch"]))  # starts now = prefetch
+        self.pc_queue.put_nowait((text, task, origin))
+
+    async def _pc_worker(self):
+        while True:
+            text, task, origin = await self.pc_queue.get()
+            if not self.pc_speaking:
+                self.pc_speaking = True
+                await self.ctx.broadcast({"type": "nova_audio", "state": "speaking", "origin": origin})
+            try:
+                path = await task
+                await asyncio.to_thread(voice._play_mp3_blocking, path)
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                print(f"[voice] neural voice failed ({e}); using Windows voice")
+                await asyncio.to_thread(voice._sapi_blocking, text)
+            if self.pc_queue.empty():
+                self.pc_speaking = False
+                await self.ctx.broadcast({"type": "nova_audio", "state": "done", "origin": origin})
+
+    def stop_pc_speech(self):
+        if self.pc_queue:
+            while not self.pc_queue.empty():
+                _, task, _ = self.pc_queue.get_nowait()
+                task.cancel()
+        voice.stop_pc_audio()
+
+    async def announce(self, text: str, kind: str = "announce"):
+        """Spoken alert (Claude finished, reminder due, low battery) on devices that have announcements on."""
+        a = self.ctx.cfg["assistant"]
+        await self.ctx.broadcast({"type": "nova_say", "text": text, "kind": kind})
+        if a.get("announce") and a.get("speak_on_pc"):
+            self.say_on_pc(text)
+
+    async def notify(self, text: str, kind: str, step: str, push_title: str = None, tags=None, toast=True):
+        """An unprompted message from Nova: shown in the chat, spoken, and optionally pushed and toasted."""
+        m = self._add("nova", text, steps=[step])
+        await self.ctx.broadcast({"type": "nova_msg", "msg": m, "origin": ""})
+        await self.announce(text, kind)
+        if push_title:
+            await self.ctx.push(push_title, text, tags=tags or ["bell"], priority=4)
+        if toast:
+            control.toast(self.ctx.cfg["assistant"]["name"], text)
+
+    # ------------------------------------------------------------ instant commands
+    async def instant(self, raw: str, on_step, emit=None, device: str = "phone", in_routine: bool = False):
+        self.info = False
+        name = re.escape(self.ctx.cfg["assistant"]["name"].lower())
+        t = raw.lower().strip()
+        t = re.sub(rf"^(hey |ok |okay |hi |yo )?{name}[,!. ]*", "", t)
+        t = re.sub(r"\b(please|for me|can you|could you|would you)\b", "", t)
+        t = re.sub(r"\s+", " ", t)
+        t = re.sub(r"[?!.]+$", "", t).strip(" ,")
+        if not t:
+            return "I'm here. What do you need?"
+
+        # ---- routines ("focus mode", "start gaming mode", "good night")
+        if not in_routine:
+            r = find_routine(t)
+            if not r and (m := re.fullmatch(r"(?:start|run|activate|enable|begin|turn on|switch to|go to|do) (?:the |my )?(.+?)", t)):
+                r = find_routine(m[1]) or find_routine(_bare(m[1]))
+            if r:
+                await on_step(f"Routine: {r['name']}")
+                return await self.run_routine(r, on_step, emit, device)
+
+        # ---- volume & media
+        if m := re.fullmatch(r"(?:set |put |turn )?(?:the )?volume (?:to |at )?(\d{1,3})(?: ?%| percent)?", t):
+            lvl = control.set_volume(int(m[1]))
+            await on_step(f"Volume {lvl}%")
+            return f"Volume set to {lvl} percent."
+        if re.fullmatch(r"(?:turn (?:it |the volume )?up|volume up|louder|turn up the volume)", t):
+            control.press("volup", 5)
+            return "Turned it up."
+        if re.fullmatch(r"(?:turn (?:it |the volume )?down|volume down|quieter|lower the volume|turn down the volume)", t):
+            control.press("voldown", 5)
+            return "Turned it down."
+        if re.fullmatch(r"(?:un)?mute(?: the)?(?: sound| volume| pc| audio)?", t):
+            control.press("mute")
+            return "Done."
+        if re.fullmatch(r"(?:pause|play|resume|unpause)(?: the)?(?: music| song| video| it| spotify| media)?", t):
+            control.press("playpause")
+            return "Done."
+        if re.fullmatch(r"(?:next|skip)(?: the)?(?: song| track| video)?|skip (?:this|it)", t):
+            control.press("next")
+            return "Skipped."
+        if re.fullmatch(r"(?:previous|last|go back)(?: song| track| video)?", t):
+            control.press("prev")
+            control.press("prev")
+            return "Going back."
+
+        # ---- power
+        if re.fullmatch(r"lock(?: my| the)?(?: pc| computer| screen| it)?", t):
+            control.power("lock")
+            return "Locked."
+        if re.fullmatch(r"(?:turn off|switch off|sleep)(?: the| my)? (?:screen|display|monitor)s?|screen off", t):
+            control.power("screen_off")
+            return "Screen off."
+
+        # ---- time, date, briefing, status, weather
+        if re.fullmatch(r"(?:what(?:'s| is) the )?time(?: is it)?(?: now)?|what time is it(?: now)?", t):
+            self.info = True
+            return f"It's {spoken_time()}."
+        if re.fullmatch(r"(?:what(?:'s| is) )?(?:the |today's )?date(?: today)?|what day is it(?: today)?", t):
+            self.info = True
+            return f"It's {datetime.now().strftime('%A, %d %B')}."
+        if re.fullmatch(r"(?:good morning|good afternoon|good evening|briefing|daily briefing|status report|give me (?:a |my )?(?:briefing|status report|rundown)|what did i miss)", t):
+            await on_step("Preparing your briefing")
+            self.info = True
+            return await self.briefing()
+        if re.fullmatch(r"(?:how(?:'s| is) )?(?:my |the )?(?:pc|computer|system)(?: doing| status)?|system status|pc status", t):
+            await on_step("Checking the PC")
+            self.info = True
+            return self.pc_sentence()
+        if m := re.fullmatch(r"(?:what(?:'s| is) the )?weather(?: like)?(?: (?:in|for) (.+?))?(?: today)?", t):
+            await on_step("Checking the weather")
+            try:
+                self.info = True
+                return weather_sentence(await weather(m[1] or self.ctx.cfg["assistant"].get("location", "")))
+            except Exception:
+                self.info = False
+                return None  # let the AI search instead
+
+        # ---- reminders & timers
+        if m := re.fullmatch(rf"remind me (?:in|after) {NUM} {UNIT} (?:to |that |about )?(.+)", t):
+            secs = to_num(m[1]) * {"s": 1, "m": 60, "h": 3600}[m[2][0]]
+            r = await self.add_reminder(m[3], time.time() + secs)
+            await on_step("Reminder set")
+            return f"Okay, I'll remind you at {r['when_spoken']} to {m[3]}." if secs >= 60 else f"Okay, I'll remind you in {int(secs)} seconds."
+        if m := re.fullmatch(r"(every day|daily|every weekday|on weekdays)? ?(?:at|for) ([\d: ]+(?:am|pm)?|noon|midnight)(?: every day| daily| on weekdays| every weekday)?,? remind me (?:to |that |about )?(.+)|"
+                             r"remind me (every day |daily |every weekday |on weekdays )?(?:at|for) ([\d: ]+(?:am|pm)?|noon|midnight)( every day| daily| on weekdays| every weekday)? (?:to |that |about )?(.+)", t):
+            when = (m[2] or m[5] or "").strip()
+            what = m[3] or m[7]
+            rep_words = " ".join(x for x in (m[1], m[4], m[6]) if x) + " " + t
+            dt = parse_clock(when)
+            if dt:
+                repeat = "weekdays" if "weekday" in rep_words else "daily" if ("every day" in rep_words or "daily" in rep_words) else ""
+                r = await self.add_reminder(what, dt.timestamp(), repeat)
+                await on_step("Reminder set")
+                day = "" if dt.date() == datetime.now().date() else " tomorrow"
+                return f"Okay, {'every weekday' if repeat == 'weekdays' else 'every day' if repeat else ''} at {r['when_spoken']}{'' if repeat else day} I'll remind you to {what}.".replace("Okay,  at", "Okay, at")
+        if m := re.fullmatch(rf"(?:set |start )?(?:a |an )?(?:timer (?:for )?{NUM} {UNIT}|{NUM}[ -]{UNIT} timer)", t):
+            n, unit = (m[1], m[2]) if m[1] else (m[3], m[4])
+            secs = to_num(n) * {"s": 1, "m": 60, "h": 3600}[unit[0]]
+            num = to_num(n)
+            num_s = str(int(num)) if num == int(num) else str(num)
+            unit_s = {"s": "second", "m": "minute", "h": "hour"}[unit[0]]
+            await self.add_reminder(f"your {num_s} {unit_s} timer is done", time.time() + secs, kind="timer")
+            await on_step("Timer started")
+            return f"Timer set for {num_s} {unit_s}{'' if num == 1 else 's'}."
+
+        # ---- lists
+        if m := re.fullmatch(r"(?:add|put) (.+?) (?:to|on) (?:my |the )?(.+?) list", t):
+            ln, items = list_name(m[2]), split_items(m[1])
+            lists = load_lists()
+            lists.setdefault(ln, []).extend(i for i in items if i not in lists.get(ln, []))
+            save_lists(lists)
+            await self.ctx.broadcast({"type": "lists", "lists": lists})
+            await on_step(f"Added to {ln} list")
+            return f"Added {self.join(items)} to your {ln} list."
+        if m := re.fullmatch(r"(?:what(?:'s| is) on|what do i have on|read(?: me)?|show(?: me)?|check|open) (?:my |the )?(.+?) list", t):
+            ln = list_name(m[1])
+            items = load_lists().get(ln, [])
+            self.info = True
+            if not items:
+                return f"Your {ln} list is empty."
+            return f"Your {ln} list has {plural(len(items), 'item')}: {self.join(items[:12])}{', and more' if len(items) > 12 else ''}."
+        if m := re.fullmatch(r"(?:remove|delete|cross off|tick off|check off|take) (.+?) (?:from|on|off) (?:my |the )?(.+?) list", t):
+            ln = list_name(m[2])
+            lists = load_lists()
+            items = lists.get(ln, [])
+            gone = [i for i in items if any(x in i.lower() for x in split_items(m[1]))]
+            lists[ln] = [i for i in items if i not in gone]
+            save_lists(lists)
+            await self.ctx.broadcast({"type": "lists", "lists": load_lists()})
+            return f"Removed {self.join(gone)}." if gone else f"I couldn't find that on your {ln} list."
+        if m := re.fullmatch(r"(?:clear|empty|delete) (?:my |the )?(.+?) list", t):
+            ln = list_name(m[1])
+            lists = load_lists()
+            lists.pop(ln, None)
+            save_lists(lists)
+            await self.ctx.broadcast({"type": "lists", "lists": lists})
+            return f"Cleared your {ln} list."
+
+        # ---- phone
+        if re.fullmatch(r"(?:find|ring|where(?:'s| is)|locate) my phone|make my phone ring", t):
+            await self.ring_phone()
+            await on_step("Ringing your phone")
+            return "Ringing your phone now."
+        if re.fullmatch(r"(?:send (?:me )?|take )(?:a )?screen ?shot(?: (?:to|on) (?:my )?phone)?|screenshot to (?:my )?phone", t):
+            await on_step("Sending a screenshot")
+            await self.screenshot_to_phone()
+            return "Screenshot sent to your phone."
+
+        # ---- updates
+        if re.fullmatch(r"(?:check for |are there any |any )?updates?(?: available)?|(?:update|upgrade) (?:yourself|tether|the app)|is there an update|what version are you", t):
+            up = self.ctx.updater
+            await on_step("Checking for updates")
+            self.info = True
+            try:
+                await up.check()
+            except Exception:
+                return f"I'm on version {up.version}, but I couldn't reach GitHub to check for a newer one."
+            if not up.available():
+                return f"I'm up to date, on version {up.version}."
+            if t.startswith(("update", "upgrade")):
+                asyncio.get_running_loop().call_later(4, lambda: asyncio.ensure_future(up.install()))
+                return f"Updating to version {up.latest['version']} now. I'll be back in a few seconds."
+            return f"Version {up.latest['version']} is out. Say \"update yourself\" and I'll install it."
+
+        # ---- open things
+        if m := re.fullmatch(r"(?:open|launch|start|run) (?:up )?(?:the )?(.+?)(?: app| website| site)?", t):
+            target = m[1].strip()
+            if target in SITES:
+                control.open_url(SITES[target])
+                await on_step(f"Opening {target}")
+                return f"Opening {target}."
+            if re.fullmatch(r"[\w.-]+\.(?:com|org|net|io|ai|dev|gg|tv|co|me|app)(?:/\S*)?", target):
+                control.open_url("https://" + target)
+                await on_step(f"Opening {target}")
+                return f"Opening {target}."
+            app = await asyncio.to_thread(control.find_app, target)
+            if app:
+                control.launch_app(app)
+                await on_step(f"Opening {app['name']}")
+                return f"Opening {app['name']}."
+            return None  # the AI can try harder
+        if m := re.fullmatch(r"(?:google|search google for|look up on google) (?:for )?(.+)", t):
+            control.open_url("https://www.google.com/search?q=" + quote(m[1]))
+            return f"Searching for {m[1]}."
+        if m := re.fullmatch(r"(?:search youtube for|play (.+?) on youtube|youtube) ?(.*)", t):
+            q = m[1] or m[2]
+            if q:
+                control.open_url("https://www.youtube.com/results?search_query=" + quote(q))
+                return f"Here's {q} on YouTube."
+        if re.fullmatch(r"(?:new conversation|start over|forget (?:this|our) conversation|reset)", t):
+            await self.stop_brains()
+            self.history.clear()
+            self.ctx.save_state()
+            await self.ctx.broadcast({"type": "nova_history", "history": []})
+            return "Fresh start. What's next?"
+        return None
+
+    @staticmethod
+    def join(items: list) -> str:
+        items = list(items)
+        return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else "nothing"
+
+    # ------------------------------------------------------------ routines
+    async def run_routine(self, r: dict, on_step, emit=None, device: str = "phone") -> str:
+        """Runs each step in order. "say ..." lines and answers are spoken as they happen; actions are silent."""
+        said = []
+
+        async def out(text):
+            said.append(text)
+            if emit:
+                await emit(text)
+
+        async def quiet(_):
+            pass
+
+        for step in r["steps"]:
+            s = step.strip()
+            if m := re.fullmatch(r"say (.+)", s, re.I):
+                await out(m[1])
+                continue
+            if m := re.fullmatch(r"wait (\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?)?", s, re.I):
+                await asyncio.sleep(min(float(m[1]), 600))
+                continue
+            await on_step(s[:48])
+            try:
+                reply = await self.instant(s, quiet, device=device, in_routine=True)
+                if reply is None and emit:
+                    ch = Chunker(out)
+                    await self.ask_ai(s, device, quiet, ch.feed)
+                    await ch.flush()
+                elif reply is None:
+                    reply, _ = await self.ask_ai(s, device, quiet, quiet)
+                    said.append(reply)
+                elif self.info:
+                    await out(reply)
+            except Exception as e:
+                await out(f"The step {s} didn't work: {e}")
+        return " ".join(said) or f"{r['name']} is done."
+
+    async def run_routine_background(self, r: dict):
+        async def step(_):
+            pass
+        text = await self.run_routine(r, step)
+        await self.notify(text, "routine", f"Routine: {r['name']}", toast=False)
+
+    # ------------------------------------------------------------ phone helpers
+    async def ring_phone(self):
+        await self.ctx.broadcast({"type": "ring"})
+        await self.ctx.push("Find my phone", "Your PC is looking for this phone.", tags=["loud_sound"], priority=5)
+
+    async def screenshot_to_phone(self):
+        from PIL import ImageGrab
+        img = await asyncio.to_thread(ImageGrab.grab, None, False, True)
+        buf = io.BytesIO()
+        await asyncio.to_thread(img.save, buf, "PNG")
+        cid = secrets.token_hex(5)
+        (config.CLIPS_DIR / f"{cid}.png").write_bytes(buf.getvalue())
+        await self.ctx.add_clip({"id": cid, "kind": "image", "source": "pc", "hash": cid, "w": img.width, "h": img.height})
+        await self.ctx.push("Screenshot", "From your PC. Open Tether to save it.", tags=["camera"], click=self.ctx.base_url() + "/#sync")
+
+    # ------------------------------------------------------------ briefing
+    def pc_sentence(self) -> str:
+        s = control.stats()
+        top = control.processes(1)
+        out = f"CPU is at {round(s['cpu'])} percent and memory at {round(s['ram'])} percent"
+        if s.get("disk_free") is not None:
+            out += f", with {round(s['disk_free'] / 1e9)} gigabytes free on your main drive"
+        out += "."
+        if top:
+            out += f" The biggest app right now is {top[0]['name'].rsplit('.', 1)[0]}."
+        if s.get("battery"):
+            b = s["battery"]
+            out += f" Battery {round(b['percent'])} percent{', charging' if b['plugged'] else ''}."
+        return out
+
+    async def briefing(self) -> str:
+        user = self.ctx.cfg["assistant"].get("user_name", "").strip()
+        parts = [f"Good {part_of_day()}{', ' + user if user else ''}. It's {spoken_time()} on {datetime.now().strftime('%A')}."]
+        try:
+            parts.append(weather_sentence(await weather(self.ctx.cfg["assistant"].get("location", ""))))
+        except Exception:
+            pass
+        parts.append(self.pc_sentence())
+        since = self.last_briefing or time.time() - 12 * 3600
+        evs = [e for e in self.ctx.bridge.events if e["ts"] > since]
+        done = [e for e in evs if e["kind"] == "done"]
+        if done:
+            projects = sorted({e["title"].split("·")[-1].strip() for e in done if "·" in e["title"]})
+            parts.append(f"Claude finished {plural(len(done), 'task')}" + (f" in {', '.join(projects[:3])}." if projects else "."))
+        if self.ctx.bridge.pending:
+            parts.append(f"Claude is waiting for your approval on {plural(len(self.ctx.bridge.pending), 'thing')}.")
+        soon = [r for r in self.reminders if r["due"] - time.time() < 12 * 3600]
+        if soon:
+            parts.append(f"You have {plural(len(soon), 'reminder')} coming up, the next at {soon[0]['when_spoken']}: {soon[0]['text']}.")
+        todo = load_lists().get("to-do", [])
+        if todo:
+            parts.append(f"And {plural(len(todo), 'thing')} on your to-do list.")
+        self.last_briefing = time.time()
+        return " ".join(parts)
+
+    # ------------------------------------------------------------ reminders
+    async def add_reminder(self, text: str, due: float, repeat: str = "", kind: str = "reminder") -> dict:
+        r = {"id": secrets.token_hex(4), "text": text.strip().rstrip("."), "due": due, "repeat": repeat, "kind": kind,
+             "when_spoken": spoken_time(due)}
+        self.reminders.append(r)
+        self.reminders.sort(key=lambda x: x["due"])
+        self.ctx.save_state()
+        await self.ctx.broadcast({"type": "reminders", "reminders": self.reminders})
+        return r
+
+    async def cancel_reminder(self, rid: str) -> bool:
+        before = len(self.reminders)
+        self.reminders = [r for r in self.reminders if r["id"] != rid]
+        self.ctx.save_state()
+        await self.ctx.broadcast({"type": "reminders", "reminders": self.reminders})
+        return len(self.reminders) < before
+
+    async def _fire_reminders(self):
+        now = time.time()
+        due = [r for r in self.reminders if r["due"] <= now]
+        if not due:
+            return
+        keep = [r for r in self.reminders if r["due"] > now]
+        for r in due:
+            if r.get("repeat"):
+                nxt = datetime.fromtimestamp(r["due"]) + timedelta(days=1)
+                while nxt.timestamp() <= now or (r["repeat"] == "weekdays" and nxt.weekday() >= 5):
+                    nxt += timedelta(days=1)
+                keep.append({**r, "due": nxt.timestamp(), "when_spoken": spoken_time(nxt.timestamp())})
+        self.reminders = sorted(keep, key=lambda x: x["due"])
+        self.ctx.save_state()
+        await self.ctx.broadcast({"type": "reminders", "reminders": self.reminders})
+        for r in due:
+            timer = r.get("kind") == "timer"
+            text = (r["text"][0].upper() + r["text"][1:] + ".") if timer else f"Reminder: {r['text']}."
+            await self.notify(text, "reminder", "Timer" if timer else "Reminder",
+                              push_title="Timer" if timer else "Reminder", tags=["alarm_clock"])
+
+    # ------------------------------------------------------------ proactive alerts
+    async def _check_alerts(self):
+        a = self.ctx.cfg["assistant"]
+        al = a.get("alerts", {})
+        st = self.alert_state
+        s = await asyncio.to_thread(control.stats)
+        now = time.time()
+        if al.get("battery", True) and s.get("battery"):
+            b = s["battery"]
+            if b["plugged"] or b["percent"] > 25:
+                st.pop("battery", None)
+            elif b["percent"] <= 20 and st.get("battery", 100) > 20 or b["percent"] <= 10 and st.get("battery", 100) > 10:
+                st["battery"] = b["percent"]
+                await self.notify(f"Heads up, the battery is at {round(b['percent'])} percent. You might want to plug in.",
+                                  "alert", "Battery", push_title="PC battery low", tags=["battery"])
+        if al.get("disk", True) and s.get("disk_free") is not None and s["disk_free"] < 5e9 and now - st.get("disk", 0) > 86400:
+            st["disk"] = now
+            await self.notify(f"Your main drive is almost full: only {s['disk_free'] / 1e9:.1f} gigabytes left.",
+                              "alert", "Disk space", push_title="PC disk almost full", tags=["floppy_disk"])
+        if al.get("cpu", True):
+            st["cpu_hot"] = st.get("cpu_hot", 0) + 1 if s["cpu"] > 90 else 0
+            if st["cpu_hot"] >= 8 and now - st.get("cpu", 0) > 1800:
+                st["cpu"] = now
+                top = await asyncio.to_thread(control.top_cpu)
+                await self.notify(f"Your CPU has been above 90 percent for over a minute{', mostly ' + top if top else ''}.",
+                                  "alert", "CPU", toast=False)
+
+    async def _check_downloads(self):
+        if not self.ctx.cfg["assistant"].get("alerts", {}).get("downloads", True):
+            return
+        d = Path(self.ctx.cfg["assistant"].get("downloads_dir") or Path.home() / "Downloads")
+        try:
+            files = {p.name: p.stat().st_size for p in d.iterdir() if p.is_file()}
+        except OSError:
+            return
+        st = self.alert_state
+        partial = (".crdownload", ".part", ".tmp", ".download", ".opdownload", ".partial")
+        if "dl_seen" not in st:
+            st["dl_seen"], st["dl_wait"] = set(files), {}
+            return
+        for name, size in files.items():
+            if name in st["dl_seen"] or name.lower().endswith(partial) or name.startswith((".", "~")) or name.lower() == "desktop.ini":
+                continue
+            prev = st["dl_wait"].get(name)
+            if prev is not None and prev == size and size > 0:   # size stable for one check = finished
+                st["dl_seen"].add(name)
+                st["dl_wait"].pop(name, None)
+                await self.notify(f"Your download finished: {Path(name).stem[:60]}.", "alert", "Download", toast=False)
+            else:
+                st["dl_wait"][name] = size
+        st["dl_seen"] &= set(files)
+
+    async def _check_auto_briefing(self):
+        bt = (self.ctx.cfg["assistant"].get("briefing_time") or "").strip()
+        if not re.fullmatch(r"\d{1,2}:\d{2}", bt):
+            return
+        hh, mm = (int(x) for x in bt.split(":"))
+        now = datetime.now()
+        start = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        today = now.strftime("%Y-%m-%d")
+        if self.auto_briefing_day != today and start <= now < start + timedelta(hours=2):
+            self.auto_briefing_day = today
+            text = await self.briefing()
+            await self.notify(text, "briefing", "Daily briefing", push_title="Your briefing", tags=["sunrise"], toast=False)
+
+    async def loop(self):
+        """Fires reminders, watches for things worth telling you about, and closes idle AI processes."""
+        tick = 0
+        while True:
+            await asyncio.sleep(2)
+            tick += 1
+            try:
+                await self._fire_reminders()
+                if tick % 3 == 0:
+                    await self._check_downloads()
+                if tick % 5 == 0:
+                    await self._check_alerts()
+                    await self._check_auto_briefing()
+            except Exception as e:
+                print(f"[nova] {e}")
+            idle = float(self.ctx.cfg["assistant"].get("idle_minutes", 30)) * 60
+            for b in self.brains.values():
+                if b.running() and not b.lock.locked() and time.time() - b.last_used > idle:
+                    await b.stop()

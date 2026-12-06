@@ -1,0 +1,5 @@
+# secrets and personal data (pairing token, ntfy topic, clipboard history)
+pc/data/
+__pycache__/
+*.pyc
+.venv/

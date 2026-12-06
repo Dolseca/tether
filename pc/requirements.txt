@@ -1,0 +1,6 @@
+aiohttp>=3.9
+pillow>=10.0
+pywin32>=306
+psutil>=5.9
+qrcode>=7.4
+edge-tts>=7.0

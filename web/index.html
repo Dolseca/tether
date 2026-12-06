@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070b12">
+<title>Tether</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/assets/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/icons/icon-192.png">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+
+<!-- Pairing screen -->
+<section id="pair" class="pair hidden">
+  <img src="/assets/icons/icon.svg" alt="" width="72" height="72">
+  <h1>Pair with your PC</h1>
+  <p>Start Tether on your PC, then scan the QR code it shows with your phone camera.</p>
+  <p class="muted">Or paste the pairing link here:</p>
+  <form id="pairForm" class="row">
+    <input id="pairInput" placeholder="http://192.168.1.x:8765/#t=..." autocomplete="off">
+    <button class="btn primary">Pair</button>
+  </form>
+</section>
+
+<div id="app" class="hidden">
+  <header class="top">
+    <div class="brand">
+      <img src="/assets/icons/icon.svg" alt="" width="26" height="26">
+      <div>
+        <strong>Tether</strong>
+        <span id="conn" class="conn"><i></i><span>Connecting…</span></span>
+      </div>
+    </div>
+    <button id="awayBtn" class="chip" title="Away mode: approve Claude from your phone and get every alert">
+      <span class="dot"></span><span>Away</span>
+    </button>
+  </header>
+
+  <main>
+    <!-- ============ NOVA ============ -->
+    <section class="tab" id="tab-nova">
+      <div class="nova-stage" id="novaStage">
+        <button id="hudBtn" class="hud-btn" title="Full-screen HUD">HUD</button>
+        <canvas id="orb" aria-hidden="true"></canvas>
+        <button id="orbBtn" class="orb-btn" aria-label="Talk to the assistant"></button>
+        <p id="novaCaption" class="caption">Tap the orb and talk</p>
+        <p id="novaSteps" class="steps" aria-live="polite"></p>
+      </div>
+      <div class="chips" id="novaChips">
+        <button data-say="Give me my briefing">Briefing</button>
+        <button data-say="What's on my screen?">What's on my screen?</button>
+        <button data-say="Focus mode">Focus mode</button>
+        <button data-say="What's on my to-do list?">To-do list</button>
+        <button data-say="Set a timer for 5 minutes">5 min timer</button>
+        <button data-say="What's the weather like?">Weather</button>
+        <button data-say="Pause the music">Pause music</button>
+        <button data-say="Send me a screenshot">Screenshot → phone</button>
+        <button data-say="What has Claude been up to?">Claude activity</button>
+      </div>
+      <div id="remindersBox"></div>
+      <div id="listsBox" class="lists"></div>
+      <ul id="novaChat" class="chat"></ul>
+      <form id="novaForm" class="askbar">
+        <button type="button" id="micBtn" class="mic" aria-label="Speak"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+        <input id="novaInput" placeholder="Ask Nova anything…" autocomplete="off" enterkeyhint="send">
+        <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-3-7z"/></svg></button>
+      </form>
+      <div class="row between nova-toggles">
+        <label class="check"><input type="checkbox" id="convMode"> Conversation mode</label>
+        <label class="check hidden" id="wakeWrap"><input type="checkbox" id="wakeWord"> <span id="wakeLabel">“Hey Nova”</span></label>
+        <label class="check"><input type="checkbox" id="speakHere"> Speak replies</label>
+      </div>
+    </section>
+
+    <!-- ============ SYNC ============ -->
+    <section class="tab hidden" id="tab-sync">
+      <div class="grid2">
+        <button class="tile" id="sendClipBtn">
+          <svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM7 6H5v15h14V6h-2M12 11v7m-3-3 3 3 3-3"/></svg>
+          <span>Send my clipboard</span>
+        </button>
+        <label class="tile">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4zM4 15l5-5 4 4 3-3 4 4"/><circle cx="15" cy="9" r="1.4"/></svg>
+          <span>Photo → PC clipboard</span>
+          <input type="file" id="photoInput" accept="image/*" hidden>
+        </label>
+        <label class="tile">
+          <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M12 11v6m-3-3 3 3 3-3"/></svg>
+          <span>Files → PC Downloads</span>
+          <input type="file" id="filesInput" multiple hidden>
+        </label>
+        <button class="tile" id="openRecvBtn">
+          <svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+          <span>Open received folder on PC</span>
+        </button>
+      </div>
+
+      <div class="card">
+        <textarea id="pasteBox" rows="3" placeholder="Type or paste text or a link…"></textarea>
+        <div class="row end">
+          <button class="btn" id="openLinkBtn">Open on PC</button>
+          <button class="btn primary" id="sendTextBtn">Copy to PC</button>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2>Clipboard history</h2>
+        <button class="link" id="clearClipsBtn">Clear</button>
+      </div>
+      <p class="hint" id="clipHint"></p>
+      <ul id="clipList" class="list"></ul>
+    </section>
+
+    <!-- ============ CONTROL ============ -->
+    <section class="tab hidden" id="tab-control">
+      <div id="pad" class="pad">
+        <span>Trackpad<br><small>1 finger move · tap click · 2-finger tap right-click · 2-finger drag scroll</small></span>
+      </div>
+      <div class="row pad-btns">
+        <button class="btn" data-click="left">Left</button>
+        <button class="btn" id="holdBtn">Hold</button>
+        <button class="btn" data-click="right">Right</button>
+      </div>
+      <label class="slider">Speed <input type="range" id="speed" min="0.5" max="4" step="0.1" value="1.8"></label>
+
+      <div class="card">
+        <form id="typeForm" class="row">
+          <input id="typeInput" placeholder="Type on PC…" autocomplete="off" autocapitalize="off">
+          <button class="btn primary">Send</button>
+        </form>
+        <label class="check"><input type="checkbox" id="typeEnter"> Press Enter after</label>
+        <div class="keys">
+          <button data-key="esc">Esc</button><button data-key="tab">Tab</button><button data-key="backspace">⌫</button><button data-key="enter">Enter</button>
+          <button data-key="left">←</button><button data-key="up">↑</button><button data-key="down">↓</button><button data-key="right">→</button>
+          <button data-key="ctrl+c">Copy</button><button data-key="ctrl+v">Paste</button><button data-key="ctrl+z">Undo</button><button data-key="ctrl+a">All</button>
+          <button data-key="alt+tab">Alt+Tab</button><button data-key="win+d">Desktop</button><button data-key="win">Start</button><button data-key="f5">F5</button>
+          <button data-key="space">Space</button><button data-key="f11">Full</button><button data-key="ctrl+w">Close tab</button><button data-key="alt+f4" data-confirm="Close the active window on the PC?">Alt+F4</button>
+        </div>
+      </div>
+
+      <h2>Media</h2>
+      <div class="media">
+        <button data-key="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5v14M18 5 8 12l10 7z"/></svg></button>
+        <button data-key="playpause" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path d="M7 5l10 7-10 7zM19 5v14"/></svg></button>
+        <button data-key="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 5l10 7-10 7z"/></svg></button>
+        <button data-key="voldown" data-repeat="2" aria-label="Volume down"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 12h5"/></svg></button>
+        <button data-key="mute" aria-label="Mute"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 9l5 6m0-6-5 6"/></svg></button>
+        <button data-key="volup" data-repeat="2" aria-label="Volume up"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 12h5m-2.5-2.5v5"/></svg></button>
+      </div>
+    </section>
+
+    <!-- ============ CLAUDE ============ -->
+    <section class="tab hidden" id="tab-claude">
+      <div id="pendingList"></div>
+      <div class="card away-card">
+        <div>
+          <strong>Away mode</strong>
+          <p class="hint">On: Claude's permission requests come to this phone with Allow / Deny. Off: Claude asks on the PC as normal.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="awaySwitch"><span></span></label>
+      </div>
+
+      <h2>Ask Claude on your PC</h2>
+      <form class="card" id="runForm">
+        <div class="row">
+          <select id="runProject"></select>
+          <select id="runMode" title="Permission mode">
+            <option value="manual">Ask first</option>
+            <option value="plan">Plan only</option>
+            <option value="acceptEdits">Allow edits</option>
+            <option value="auto">Auto</option>
+          </select>
+        </div>
+        <textarea id="runPrompt" rows="3" placeholder="What should Claude do?"></textarea>
+        <div class="row between">
+          <label class="check"><input type="checkbox" id="runContinue"> Continue last run</label>
+          <button class="btn primary">Run</button>
+        </div>
+        <p class="hint" id="noProjects">Add project folders in Settings first.</p>
+      </form>
+      <div id="runView" class="card hidden">
+        <div class="row between">
+          <strong id="runTitle"></strong>
+          <button class="btn small" id="runStop">Stop</button>
+        </div>
+        <div id="runLog" class="log"></div>
+      </div>
+
+      <div class="section-head">
+        <h2>Activity</h2>
+        <button class="link" id="clearEventsBtn">Clear</button>
+      </div>
+      <ul id="eventList" class="list"></ul>
+    </section>
+
+    <!-- ============ PC ============ -->
+    <section class="tab hidden" id="tab-pc">
+      <div class="stats" id="stats"></div>
+
+      <div class="section-head">
+        <h2>Screen</h2>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="screenLive"> Live</label>
+          <button class="btn small" id="screenBtn">Refresh</button>
+        </div>
+      </div>
+      <img id="screenImg" class="screen hidden" alt="PC screen">
+
+      <h2>Open a link on the PC</h2>
+      <form class="row" id="urlForm">
+        <input id="urlInput" type="url" placeholder="https://…" autocomplete="off">
+        <button class="btn primary">Open</button>
+      </form>
+
+      <h2>Quick actions</h2>
+      <div class="grid3" id="actions"></div>
+
+      <h2>Power</h2>
+      <div class="grid3">
+        <button class="btn" data-power="lock">Lock</button>
+        <button class="btn" data-power="screen_off">Screen off</button>
+        <button class="btn" data-power="sleep" data-confirm="Put the PC to sleep?">Sleep</button>
+        <button class="btn" data-power="restart" data-confirm="Restart the PC in 30 seconds?">Restart</button>
+        <button class="btn danger" data-power="shutdown" data-confirm="Shut down the PC in 30 seconds?">Shut down</button>
+        <button class="btn" data-power="cancel">Cancel</button>
+      </div>
+
+      <div class="row">
+        <button class="btn grow" id="ringPcBtn">Find my PC (beep)</button>
+      </div>
+
+      <div class="section-head">
+        <h2>Running apps</h2>
+        <button class="btn small" id="procBtn">Load</button>
+      </div>
+      <ul id="procList" class="list compact"></ul>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="tab hidden" id="tab-settings">
+      <h2>Assistant</h2>
+      <div class="card">
+        <label class="field">Assistant's name <input id="aName" maxlength="30" autocomplete="off"></label>
+        <label class="field">What should she call you? <input id="aUser" maxlength="30" placeholder="Your name" autocomplete="off"></label>
+        <label class="field">Voice
+          <span class="row"><select id="aVoice"></select><button type="button" class="btn small" id="aPreview">Preview</button></span>
+        </label>
+        <label class="field">Speed <input type="range" id="aRate" min="-30" max="40" step="2"></label>
+        <label class="field">Pitch <input type="range" id="aPitch" min="-12" max="12" step="1"></label>
+        <label class="toggle"><span>AI voice effect (subtle synthetic shimmer)</span><input type="checkbox" id="aFx"></label>
+        <label class="toggle"><span>Also speak on the PC speakers</span><input type="checkbox" id="aPc"></label>
+        <label class="toggle"><span>Say Claude alerts and reminders out loud</span><input type="checkbox" id="aAnnounce"></label>
+        <label class="toggle"><span>Let her search the web</span><input type="checkbox" id="aWeb"></label>
+        <label class="field">Personality <select id="aPers"></select></label>
+        <label class="field">Brain
+          <select id="aModel"><option value="auto">Auto · fast, thinks harder when needed</option><option value="haiku">Fast · Haiku</option><option value="sonnet">Smarter · Sonnet</option><option value="opus">Smartest · Opus (slower)</option></select>
+        </label>
+        <label class="field">Listening language
+          <select id="aLang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
+        </label>
+        <label class="field">Weather city <input id="aLoc" placeholder="Automatic" autocomplete="off"></label>
+        <label class="field">PC shortcut to summon her <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off"></label>
+        <p class="hint" id="aHotkeyHint"></p>
+        <label class="field">Daily briefing by herself at <input type="time" id="aBrief"></label>
+        <p class="hint">She tells you without being asked about:</p>
+        <label class="toggle"><span>Low battery</span><input type="checkbox" id="alBattery"></label>
+        <label class="toggle"><span>Disk almost full</span><input type="checkbox" id="alDisk"></label>
+        <label class="toggle"><span>CPU maxed out for a while</span><input type="checkbox" id="alCpu"></label>
+        <label class="toggle"><span>Finished downloads</span><input type="checkbox" id="alDownloads"></label>
+        <div class="row end"><button class="btn primary" id="aSave">Save</button></div>
+        <p class="hint" id="aHint"></p>
+      </div>
+
+      <h2>Routines</h2>
+      <div class="card">
+        <p class="hint">Say a routine's name ("focus mode", "good night") and she runs every step. One command per line: <code>volume 20</code>, <code>open spotify</code>, <code>pause</code>, <code>lock</code>, <code>say Hello</code>, <code>wait 3</code>, <code>remind me in 50 minutes to stretch</code>, or any question.</p>
+        <div id="routineList"></div>
+        <div class="row">
+          <button class="btn grow" id="routineAdd">Add routine</button>
+          <button class="btn primary grow" id="routineSave">Save routines</button>
+        </div>
+      </div>
+
+      <h2>What she remembers</h2>
+      <div class="card">
+        <ul id="memList" class="list compact"></ul>
+        <p class="hint">Tell her "remember that…" to add, or tap ✕ to delete.</p>
+        <button class="btn" id="novaReset">Start a new conversation</button>
+      </div>
+      <h2>Phone notifications</h2>
+      <div class="card">
+        <p class="hint">Free push alerts through <b>ntfy</b>, even when this page is closed. Install the ntfy app (Android / iPhone), tap <b>+</b>, and subscribe to:</p>
+        <div class="row"><code id="ntfyTopic" class="grow"></code><button class="btn small" id="copyTopic">Copy</button></div>
+        <div class="row">
+          <a class="btn grow" id="ntfySubscribe" href="#">Open in ntfy app</a>
+          <button class="btn grow" id="testPush">Send test</button>
+        </div>
+        <label class="field">Send alerts
+          <select id="pushWhen"><option value="always">Always</option><option value="away">Only in Away mode</option></select>
+        </label>
+      </div>
+
+      <h2>Clipboard</h2>
+      <div class="card">
+        <label class="toggle"><span>Share the PC clipboard</span><input type="checkbox" id="setClipSync"></label>
+        <label class="toggle"><span>Copy PC clips onto this device automatically (while open)</span><input type="checkbox" id="setAutoCopy"></label>
+        <label class="toggle"><span>Send this device's clipboard when I open the app</span><input type="checkbox" id="setAutoSend"></label>
+        <p class="hint" id="secureHint"></p>
+      </div>
+
+      <h2>Claude projects</h2>
+      <div class="card">
+        <p class="hint">Folders on the PC where the phone may start Claude. One per line.</p>
+        <textarea id="setProjects" rows="3" placeholder="F:\Projects\my-game"></textarea>
+        <div class="row end"><button class="btn primary" id="saveProjects">Save</button></div>
+      </div>
+
+      <h2>Updates</h2>
+      <div class="card">
+        <p id="updStatus" class="upd-status">Checking…</p>
+        <p id="updNotes" class="hint upd-notes hidden"></p>
+        <div class="row">
+          <button class="btn grow" id="updCheck">Check now</button>
+          <button class="btn primary grow hidden" id="updInstall">Update now</button>
+        </div>
+        <label class="toggle"><span>Check for updates automatically</span><input type="checkbox" id="updAutoCheck"></label>
+        <label class="toggle"><span>Install them by itself when nothing is running</span><input type="checkbox" id="updAutoInstall"></label>
+        <p class="hint">Your settings, memory, lists and history are kept. Updates come from <a id="updRepo" target="_blank" rel="noopener"></a>.</p>
+      </div>
+
+      <h2>Pair another device</h2>
+      <div class="card center">
+        <img id="pairQr" class="qr" alt="Pairing QR code">
+        <p class="hint" id="pairUrls"></p>
+        <p class="hint">This code gives full control of your PC. Don't share it.</p>
+      </div>
+
+      <div class="row">
+        <button class="btn grow" id="installBtn" hidden>Install app</button>
+        <button class="btn grow danger" id="unpairBtn">Unpair this device</button>
+      </div>
+      <p class="hint center" id="versionLine"></p>
+    </section>
+  </main>
+
+  <nav class="bottom">
+    <button data-tab="nova" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3a9 9 0 0 1 9 9M12 21a9 9 0 0 1-9-9M6.5 6.5A7.5 7.5 0 0 0 5 9M17.5 17.5A7.5 7.5 0 0 0 19 15"/></svg><span>Nova</span></button>
+    <button data-tab="sync"><svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM7 6H5v15h14V6h-2"/></svg><span>Sync</span></button>
+    <button data-tab="control"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M12 3v7M4 10h16"/></svg><span>Control</span></button>
+    <button data-tab="claude"><svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.9 2.9m7 7 2.9 2.9m0-12.8-2.9 2.9m-7 7-2.9 2.9"/></svg><span>Claude</span><b class="badge hidden" id="claudeBadge"></b></button>
+    <button data-tab="pc"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>PC</span></button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1m0-14.2L17 7M7 17l-2.1 2.1"/></svg><span>Settings</span></button>
+  </nav>
+</div>
+
+<!-- Full-screen HUD -->
+<div id="hud" class="hud hidden" aria-label="Assistant HUD">
+  <div class="hud-grid">
+    <div class="hud-top">
+      <div><div id="hudClock" class="hud-clock">--:--</div><div id="hudDate" class="hud-sub"></div></div>
+      <div id="hudWeather" class="hud-weather"></div>
+    </div>
+    <div class="hud-left" id="hudGauges"></div>
+    <div class="hud-center" id="hudCenter"></div>
+    <div class="hud-right">
+      <h3>Reminders</h3><ul id="hudReminders"></ul>
+      <h3>To-do</h3><ul id="hudTodo"></ul>
+      <h3>Claude</h3><ul id="hudClaude"></ul>
+    </div>
+  </div>
+  <button id="hudClose" class="hud-close" aria-label="Close HUD">✕</button>
+</div>
+
+<div id="ring" class="ring hidden">
+  <div>
+    <strong>Your PC is looking for this phone</strong>
+    <button class="btn primary" id="ringStop">Found it</button>
+  </div>
+</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="/assets/app.js"></script>
+<script src="/assets/nova.js"></script>
+</body>
+</html>
