@@ -217,8 +217,13 @@ def kill(name: str) -> int:
 
 
 def set_volume(level: int) -> int:
-    """Sets the volume to about `level`% using the volume keys (each press is 2%)."""
+    """Sets the volume to exactly `level`%; falls back to the volume keys (2% a press) without Core Audio."""
     level = max(0, min(100, int(level)))
+    try:
+        import system
+        return system.set_volume(level)
+    except Exception:
+        pass
     press("voldown", 50)
     if level:
         press("volup", round(level / 2))

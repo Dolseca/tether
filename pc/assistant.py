@@ -24,6 +24,7 @@ from urllib.parse import quote
 
 import config
 import control
+import system
 import voice
 
 ASSIST_DIR = config.DATA_DIR / "assistant"
@@ -32,6 +33,33 @@ LISTS_PATH = config.DATA_DIR / "lists.json"
 ROUTINES_PATH = config.DATA_DIR / "routines.json"
 MODELS = ("auto", "haiku", "sonnet", "opus")
 
+ARABIC = re.compile("[؀-ۿ]")
+AR_ACTION = re.compile(r"افتح|شغل|دور|ابحث|اقفل|قفل|سكر|فين|ليه|ازاي|اعمل|نزل|ابعت|انقل|امسح|غير|صلح|شوف|لاقي|ثبت")
+# app names as they're heard in Arabic
+AR_APPS = {
+    "سبوتيفاي": "spotify", "سبوتفاي": "spotify", "سبوتي فاي": "spotify", "ديسكورد": "discord", "ديسكورت": "discord",
+    "دسكورد": "discord", "دسكول": "discord", "ديسكول": "discord", "كروم": "chrome",
+    "جوجل كروم": "chrome", "جوجل": "google", "يوتيوب": "youtube", "اليوتيوب": "youtube", "ستيم": "steam",
+    "واتساب": "whatsapp", "الواتساب": "whatsapp", "واتس": "whatsapp", "فايرفوكس": "firefox", "اوبس": "obs",
+    "بلندر": "blender", "ريد ديد": "rdr2", "ريد ديد ريدمبشن": "rdr2", "ريد ديد ريدمبشن 2": "rdr2", "جي تي ايه": "gta",
+    "فورتنايت": "fortnite", "ماينكرافت": "minecraft", "فالورانت": "valorant", "روبلوكس": "roblox", "فيفا": "fifa",
+    "نوت باد": "notepad", "النوت باد": "notepad", "الحاسبه": "calculator", "الحاسبة": "calculator", "الاله الحاسبه": "calculator",
+    "الاعدادات": "settings", "الإعدادات": "settings", "مدير المهام": "task manager", "الملفات": "file explorer",
+    "تيليجرام": "telegram", "تلجرام": "telegram", "انستجرام": "instagram", "انستا": "instagram", "فيسبوك": "facebook",
+    "نتفليكس": "netflix", "تيك توك": "tiktok", "شات جي بي تي": "chatgpt", "فيجوال ستوديو": "visual studio code",
+    "في اس كود": "visual studio code", "زووم": "zoom", "تيمز": "teams", "اكسل": "excel", "وورد": "word",
+}
+AR_SETTINGS = {
+    "بلوتوث": "bluetooth", "البلوتوث": "bluetooth", "شاشه": "display", "الشاشه": "display", "شاشة": "display", "الشاشة": "display",
+    "صوت": "sound", "الصوت": "sound", "واي فاي": "wifi", "الواي فاي": "wifi", "وايفاي": "wifi", "نت": "network", "النت": "network",
+    "انترنت": "network", "الانترنت": "network", "تحديث": "update", "التحديثات": "update", "تحديثات": "update",
+    "خلفيه": "background", "الخلفيه": "background", "خلفية": "background", "الخلفية": "background", "بطاريه": "battery",
+    "البطاريه": "battery", "بطارية": "battery", "البطارية": "battery", "ماوس": "mouse", "الماوس": "mouse",
+    "كيبورد": "keyboard", "الكيبورد": "keyboard", "برامج": "apps", "البرامج": "apps", "تطبيقات": "apps", "التطبيقات": "apps",
+    "اشعارات": "notifications", "الاشعارات": "notifications", "وقت": "time", "الوقت": "time", "لغه": "language", "اللغه": "language",
+    "لغة": "language", "اللغة": "language", "تخزين": "storage", "التخزين": "storage", "طاقه": "power", "الطاقه": "power",
+    "طاقة": "power", "الطاقة": "power", "العاب": "gaming", "الالعاب": "gaming", "مايك": "microphone", "المايك": "microphone",
+}
 SITES = {
     "youtube": "https://www.youtube.com", "google": "https://www.google.com", "gmail": "https://mail.google.com",
     "github": "https://github.com", "netflix": "https://www.netflix.com", "reddit": "https://www.reddit.com",
@@ -247,6 +275,7 @@ How you talk (your replies are read aloud by a text-to-speech voice, sentence by
 - After doing something, confirm it in a few words: "Done, Red Dead's starting." Don't narrate your tools or steps unless something went wrong.
 - Never read out file paths, URLs, code or IDs. Say places the way a person would: "on your Crack Games drive", "in Downloads". Round numbers ("about 3 gigs", "half past six").
 - No markdown, lists, emojis or symbols: everything you write is spoken.
+- Arabic: when the user speaks Arabic, answer in Arabic, in the same dialect they used (Egyptian if unsure), written in Arabic script, casual and short like a friend talking. App, game and brand names stay in English letters. When they switch back to English, so do you.
 - Before a slow step (screenshot, web search, drive search), say a very short line first, like "Let me look." It is spoken right away.
 - If you need to give a link, long text or code, send it with send_to_phone and say you've sent it.
 - If something fails, say plainly what happened and what you'll try next (or the one thing the user can do), in one sentence.
@@ -259,6 +288,7 @@ How you act:
 - Opening apps and games: open_app first (it knows the Start menu, Steam, Epic and game folders on every drive, and nicknames like "rdr2"). If it isn't found: search_drives (every drive, or the drive the user named: they may call a drive by its label, e.g. "crack games"; list_drives shows the labels), then launch_program with the game_exe or .exe you found, giving the name the user used. You CAN search every drive and start programs anywhere.
 - Finding files: find_files for the user's own folders; search_drives for anything on other drives. open_file opens files and folders anywhere.
 - Ask before anything destructive or hard to undo that the user didn't clearly ask for (shutting down, restarting, closing apps, deleting, typing into the focused window, starting a Claude Code task).
+- You also run the PC itself: exact volume and mic mute (sound), brightness and dark mode (display), the open windows (list_windows, control_window: switch to, minimize, maximize, snap, close, show desktop), Windows Settings pages (open_settings) and the network (network_info).
 - For questions about the screen, take a screenshot first. For news, prices or facts that change, search the web.
 - Every user message starts with [time | device | PC foreground window]. Use it for reminders ("in 10 minutes", "at 6 pm") and to understand "this", "here" or "what I'm doing".
 - You keep the user's lists (shopping, to-do, anything) and routines (named sequences of commands, like "Focus mode"). Routine steps are plain commands such as "volume 20", "open spotify", "say Hello", "wait 3", or any question for you.
@@ -408,6 +438,9 @@ def tool_label(name: str, args: dict) -> str:
         "search_drives": "Searching " + (str(args.get("drive")) + " for " if args.get("drive") else "the drives for ") + str(args.get("query", "")),
         "launch_program": "Starting " + (str(args.get("name") or "") or os.path.basename(str(args.get("path", "the program")))),
         "list_apps": "Checking your apps and games",
+        "sound": "Sound: " + str(args.get("action", "")).replace("_", " "), "display": "Adjusting the display",
+        "list_windows": "Checking open windows", "control_window": str(args.get("action", "")).replace("_", " ").capitalize() + " " + str(args.get("window", "")),
+        "open_settings": "Opening " + (str(args.get("page") or "") + " settings").strip(), "network_info": "Checking the network",
     }
     return labels.get(n, n.replace("_", " ").capitalize())
 
@@ -467,7 +500,7 @@ class Nova:
         t = text.lower()
         if len(text) > 400 or DEEP.search(t):
             return "opus"
-        if len(text) > 120 or COMPLEX.search(t) or ACTION.search(t) or len(t.split()) > 14:
+        if len(text) > 120 or COMPLEX.search(t) or ACTION.search(t) or len(t.split()) > 14 or AR_ACTION.search(t):
             return "sonnet"
         return "haiku"
 
@@ -575,18 +608,20 @@ class Nova:
         if self.pc_queue is None:
             self.pc_queue = asyncio.Queue()
             asyncio.create_task(self._pc_worker())
-        task = asyncio.create_task(voice.synth(text, a["voice"], a["rate"], a["pitch"]))  # starts now = prefetch
-        self.pc_queue.put_nowait((text, task, origin))
+        # queued in order with the voice service right away, so the next sentence is ready when this one ends
+        j = voice.job(text, voice.voice_for(text, a["voice"], a.get("language", "")), a["rate"], a["pitch"])
+        self.pc_queue.put_nowait((text, j, origin))
 
     async def _pc_worker(self):
         while True:
-            text, task, origin = await self.pc_queue.get()
+            text, j, origin = await self.pc_queue.get()
+            if j is None:
+                continue
             if not self.pc_speaking:
                 self.pc_speaking = True
                 await self.ctx.broadcast({"type": "nova_audio", "state": "speaking", "origin": origin})
             try:
-                path = await task
-                await asyncio.to_thread(voice._play_mp3_blocking, path)
+                await asyncio.to_thread(voice.play_job_blocking, j)
             except asyncio.CancelledError:
                 pass
             except Exception as e:
@@ -599,8 +634,9 @@ class Nova:
     def stop_pc_speech(self):
         if self.pc_queue:
             while not self.pc_queue.empty():
-                _, task, _ = self.pc_queue.get_nowait()
-                task.cancel()
+                _, j, _ = self.pc_queue.get_nowait()
+                if j and j.task and not j.chunks:
+                    j.task.cancel()       # don't keep the voice service busy with lines nobody will hear
         voice.stop_pc_audio()
 
     async def announce(self, text: str, kind: str = "announce"):
@@ -631,6 +667,8 @@ class Nova:
         t = re.sub(r"[?!.]+$", "", t).strip(" ,")
         if not t:
             return "I'm here. What do you need?"
+        if ARABIC.search(t):
+            return await self.instant_ar(t, on_step)
 
         # ---- routines ("focus mode", "start gaming mode", "good night")
         if not in_routine:
@@ -647,14 +685,22 @@ class Nova:
             await on_step(f"Volume {lvl}%")
             return f"Volume set to {lvl} percent."
         if re.fullmatch(r"(?:turn (?:it |the volume )?up|volume up|louder|turn up the volume)", t):
-            control.press("volup", 5)
-            return "Turned it up."
+            return f"Turned it up to {await self.vol_step(10)}."
         if re.fullmatch(r"(?:turn (?:it |the volume )?down|volume down|quieter|lower the volume|turn down the volume)", t):
-            control.press("voldown", 5)
-            return "Turned it down."
-        if re.fullmatch(r"(?:un)?mute(?: the)?(?: sound| volume| pc| audio)?", t):
-            control.press("mute")
-            return "Done."
+            return f"Turned it down to {await self.vol_step(-10)}."
+        if m := re.fullmatch(r"(un)?mute(?: the)?(?: sound| volume| pc| audio| speakers?)?", t):
+            try:
+                on = await asyncio.to_thread(system.set_speaker_mute, not m[1])
+                return "Muted." if on else "Sound's back on."
+            except OSError:
+                control.press("mute")
+                return "Done."
+        if re.fullmatch(r"(?:what(?:'s| is) the |how loud is the |current )?volume(?: level)?(?: now)?|how loud is it", t):
+            self.info = True
+            v = await asyncio.to_thread(system.volume)
+            return f"Volume is at {v['level']} percent{', muted' if v.get('muted') else ''}." if v else "I can't read the volume."
+        if r := await self.instant_system(t, on_step):
+            return r
         if re.fullmatch(r"(?:pause|play|resume|unpause)(?: the)?(?: music| song| video| it| spotify| media)?", t):
             control.press("playpause")
             return "Done."
@@ -834,6 +880,214 @@ class Nova:
             return "Fresh start. What's next?"
         return None
 
+    async def instant_ar(self, t: str, on_step):
+        """The most common requests in Arabic (Egyptian and Gulf wording), answered in Arabic without the AI.
+        Anything else goes to the AI, which answers in Arabic too."""
+        t = re.sub(r"^(?:يا|هاي|اهلا|أهلا)?\s*(?:نوفا|نوفى|نوڤا|نوفه|نوفة)[\s،,]*", "", t)
+        t = re.sub(r"\s*(?:من فضلك|لو سمحت|بالله|يلا)\s*", " ", t)
+        t = re.sub(r"[؟?!.،,]+$", "", t).strip()
+        t = re.sub(r"[أإآ]", "ا", t)
+        if not t:
+            return "أيوه، أنا معاك. محتاج إيه؟"
+        if re.fullmatch(r"(?:اقفل|اقفلي|قفل|قفلي)\s+(?:ال)?(?:جهاز|كمبيوتر|شاشه|شاشة|بي سي)", t):
+            control.power("lock")
+            return "قفلت الجهاز."
+        if m := re.fullmatch(r"(?:خلي|اعمل|ظبط|اضبط)?\s*(?:ال)?صوت\s+(?:على|علي)?\s*(\d{1,3})(?:\s*(?:في المي[هة]|%))?", t):
+            lvl = control.set_volume(int(m[1]))
+            await on_step(f"Volume {lvl}%")
+            return f"الصوت بقى {lvl} في المية."
+        if re.fullmatch(r"(?:علي|على|ارفع|زود|علّي)\s+(?:ال)?صوت", t):
+            return f"علّيت الصوت لـ {await self.vol_step(10)}."
+        if re.fullmatch(r"(?:وطي|وطّي|اخفض|قلل|نزل)\s+(?:ال)?صوت", t):
+            return f"وطّيت الصوت لـ {await self.vol_step(-10)}."
+        if re.fullmatch(r"(?:اكتم|اقفل|اقفلي)\s+(?:ال)?صوت", t):
+            try:
+                await asyncio.to_thread(system.set_speaker_mute, True)
+            except OSError:
+                control.press("mute")
+            return "كتمت الصوت."
+        if re.fullmatch(r"(?:رجع|شغل|افتح)\s+(?:ال)?صوت", t):
+            try:
+                await asyncio.to_thread(system.set_speaker_mute, False)
+            except OSError:
+                control.press("mute")
+            return "الصوت رجع."
+        if re.fullmatch(r"(?:ال)?صوت\s+(?:على\s+)?(?:كام|كم)", t):
+            self.info = True
+            v = await asyncio.to_thread(system.volume)
+            return f"الصوت على {v['level']} في المية." if v else "مش قادرة أعرف الصوت."
+        if r := await self.instant_system_ar(t, on_step):
+            return r
+        if re.fullmatch(r"(?:وقف|كمل|شغل|شغلي)\s+(?:ال)?(?:اغنيه|اغنية|مزيكا|موسيقى|فيديو)", t):
+            control.press("playpause")
+            return "تمام."
+        if re.fullmatch(r"(?:الاغنيه|الاغنية)?\s*(?:اللي بعدها|التالية|الجاية)|(?:عدي|اقلب)\s+(?:ال)?(?:اغنيه|اغنية)", t):
+            control.press("next")
+            return "تمام."
+        if re.fullmatch(r"(?:الساعه|الساعة)\s*(?:كام|كم)(?:\s*دلوقتي|\s*الحين)?|كم الساعه|كم الساعة", t):
+            self.info = True
+            n = datetime.now()
+            h = n.hour % 12 or 12
+            return f"الساعة {h}:{n.minute:02d} {'الصبح' if n.hour < 12 else 'بالليل' if n.hour >= 18 else 'العصر'}."
+        if m := re.fullmatch(r"(?:افتح|افتحي|شغل|شغلي|شغّل|شغّلي|ابدا|دخلني على|دخلني)\s+(?:لي\s+|لعبه\s+|لعبة\s+|برنامج\s+)?(.+)", t):
+            target = AR_APPS.get(m[1].strip(), m[1].strip())
+            if ARABIC.search(target):
+                return None  # the AI knows how it's spelled in English
+            if target in SITES:
+                control.open_url(SITES[target])
+                return f"بفتح {target}."
+            app = await asyncio.to_thread(control.find_app, target, "")
+            if app:
+                await asyncio.to_thread(control.launch_app, app)
+                await on_step(f"Opening {app['name']}")
+                return f"حاضر، بفتح {app['name']}."
+            return None
+        if m := re.fullmatch(r"(?:اقفل|اقفلي|قفل|قفلي|سكر|سكري|اغلق|اغلقي|طلع من)\s+(?:لعبه\s+|لعبة\s+|برنامج\s+)?(.+)", t):
+            target = AR_APPS.get(m[1].strip(), m[1].strip())
+            if ARABIC.search(target):
+                return None
+            if await asyncio.to_thread(control.close_app, target):
+                await on_step(f"Closed {target}")
+                return f"قفلت {target}."
+            return None
+        return None
+
+    async def vol_step(self, step: int) -> int:
+        try:
+            return await asyncio.to_thread(system.change_volume, step)
+        except OSError:
+            control.press("volup" if step > 0 else "voldown", abs(step) // 2)
+            return (await asyncio.to_thread(system.volume)).get("level", 0)
+
+    async def _window(self, target, action: str, on_step) -> dict:
+        w = await asyncio.to_thread(system.window_action, target, action)
+        await on_step(f"{action.replace('_', ' ').capitalize()}: {w.get('app') or w.get('title', '')[:30]}")
+        return w
+
+    async def _active(self):
+        return next((w["id"] for w in await asyncio.to_thread(system.windows) if w["active"]), None)
+
+    async def instant_system(self, t: str, on_step):
+        """Mic, brightness, dark mode, windows, Settings pages and network, in English."""
+        if m := re.fullmatch(r"(un)?mute (?:the |my )?(?:mic|microphone)|turn (on|off) (?:the |my )?(?:mic|microphone)|(?:mic|microphone) (on|off)", t):
+            on = (not m[1]) if m[0].startswith(("mute", "unmute")) else (m[2] or m[3]) == "off"
+            await asyncio.to_thread(system.set_mic_mute, on)
+            return "Mic muted." if on else "Mic is on."
+        if re.fullmatch(r"(?:is )?(?:my |the )?(?:mic|microphone) (?:muted|on|off)", t):
+            self.info = True
+            mm = await asyncio.to_thread(system.mic_muted)
+            return "No microphone found." if mm is None else ("Your mic is muted." if mm else "Your mic is on.")
+        if m := re.fullmatch(r"(?:set |put |turn )?(?:the |screen )?brightness (?:to |at )?(\d{1,3})(?: ?%| percent)?", t):
+            try:
+                lvl = await asyncio.to_thread(system.set_brightness, int(m[1]))
+                return f"Brightness {lvl} percent."
+            except RuntimeError as e:
+                return f"I can't: {e}."
+        if m := re.fullmatch(r"(?:turn (?:the )?brightness (up|down)|brightness (up|down)|(brighter)|(dimmer)|(?:make (?:it|the screen) )?(darker|brighter)|dim the screen)", t):
+            up = bool(m[1] == "up" or m[2] == "up" or m[3] or m[5] == "brighter")
+            cur = await asyncio.to_thread(system.brightness)
+            if cur is None:
+                return "This screen's brightness can't be changed from Windows. Use the monitor's buttons."
+            lvl = await asyncio.to_thread(system.set_brightness, cur + (20 if up else -20))
+            return f"Brightness {lvl} percent."
+        if m := re.fullmatch(r"(?:turn |switch )?(?:on |to )?(dark|light) (?:mode|theme)(?: on)?|(?:enable|use) (dark|light) (?:mode|theme)|turn (off) dark mode|dark mode (off)", t):
+            dark = (m[1] or m[2]) == "dark" if (m[1] or m[2]) else False
+            await asyncio.to_thread(system.set_dark_mode, dark)
+            return "Dark mode on." if dark else "Light mode on."
+        if re.fullmatch(r"(?:show (?:me )?(?:the )?desktop|minimi[sz]e (?:all|everything)(?: windows)?|hide (?:all|everything)(?: windows)?|clear (?:the|my) screen)", t):
+            await asyncio.to_thread(system.show_desktop)
+            return "Here's the desktop."
+        if m := re.fullmatch(r"(minimi[sz]e|maximi[sz]e|restore|snap) (?:this|it|the window|this window|the current window)(?: to the| to| on the)?(?: (left|right))?", t):
+            hw = await self._active()
+            if not hw:
+                return "There's no window in front."
+            act = {"mini": "minimize", "maxi": "maximize", "rest": "restore"}.get(m[1][:4]) or ("snap_" + (m[2] or "left"))
+            w = await self._window(hw, act, on_step)
+            return f"Done, {w.get('app') or 'the window'}."
+        if (m := re.fullmatch(r"(?:open |show |go to )?(?:the |my )?(?:windows )?settings(?: for (.+))?|(?:open |show |go to )?(?:the |my )?(?:windows )?(.+?) settings", t))                 and (not (m[1] or m[2]) or system.settings_page(m[1] or m[2])):
+            page = await asyncio.to_thread(system.open_settings, (m[1] or m[2] or ""))
+            await on_step(f"Settings: {page}")
+            return f"Opened {(m[1] or m[2]) + ' settings' if (m[1] or m[2]) else 'Settings'}."
+        if m := re.fullmatch(r"snap (.+?) (?:to the |to |on the )?(left|right)", t):
+            try:
+                w = await self._window(m[1], "snap_" + m[2], on_step)
+                return f"{w['app'] or m[1]} is on the {m[2]}."
+            except LookupError:
+                pass
+        if m := re.fullmatch(r"(minimi[sz]e|maximi[sz]e|restore|focus(?: on)?|switch to|go to|bring up) (?:the )?(.+?)(?: window)?", t):
+            act = {"mini": "minimize", "maxi": "maximize", "rest": "restore"}.get(m[1][:4], "focus")
+            try:
+                w = await self._window(m[2], act, on_step)
+            except LookupError:
+                return None  # not an open window: the next rules or the AI take it
+            return {"focus": f"Here's {w['app'] or m[2]}.", "minimize": "Minimized.", "maximize": "Maximized.", "restore": "Restored."}[act]
+        if re.fullmatch(r"(?:what|which) (?:windows|apps) (?:are|do i have) open|list (?:my |the |open )?windows|what(?:'s| is) open", t):
+            self.info = True
+            ws = await asyncio.to_thread(system.windows)
+            names = list(dict.fromkeys(w["app"] or w["title"] for w in ws))
+            return f"You have {self.join(names)} open." if names else "Nothing's open."
+        if re.fullmatch(r"what(?:'s| is) my (?:local )?ip(?: address)?|(?:my )?ip address|am i (?:online|connected)(?: to the internet)?|(?:what|which) wi-?fi am i on|(?:is )?(?:the )?internet (?:working|connection|ok)", t):
+            self.info = True
+            n = await asyncio.to_thread(system.network)
+            parts = [f"Your local IP is {n['ip']}" if n["ip"] else "No network address"]
+            if n["wifi"]:
+                parts.append(f"you're on Wi-Fi {n['wifi']}{' at ' + n['signal'] if n['signal'] else ''}")
+            elif n["adapters"]:
+                parts.append(f"you're on {n['adapters'][0]['name']}")
+            parts.append("the internet works" if n["online"] else "the internet is down")
+            return ", ".join(parts) + "."
+        return None
+
+    async def instant_system_ar(self, t: str, on_step):
+        """The same controls in Arabic."""
+        if m := re.fullmatch(r"(اكتم|اقفل|اقفلي|افتح|افتحي|شغل|شغلي)\s+(?:ال)?(?:مايك|ميكروفون|مايكروفون)", t):
+            on = m[1] in ("اكتم", "اقفل", "اقفلي")
+            await asyncio.to_thread(system.set_mic_mute, on)
+            return "قفلت المايك." if on else "المايك اشتغل."
+        if m := re.fullmatch(r"(?:خلي|اعمل|ظبط|اضبط)?\s*(?:ال)?(?:سطوع|اضاءه|اضاءة|اضائه)\s+(?:الشاشه\s+|الشاشة\s+)?(?:على|علي)?\s*(\d{1,3})(?:\s*(?:في المي[هة]|%))?", t):
+            try:
+                lvl = await asyncio.to_thread(system.set_brightness, int(m[1]))
+                return f"السطوع بقى {lvl} في المية."
+            except RuntimeError:
+                return "الشاشة دي مش بتتظبط من الويندوز، ظبطها من زراير الشاشة."
+        if m := re.fullmatch(r"(علي|على|ارفع|زود|وطي|وطّي|قلل|نزل)\s+(?:ال)?(?:سطوع|اضاءه|اضاءة|اضائه)", t):
+            cur = await asyncio.to_thread(system.brightness)
+            if cur is None:
+                return "الشاشة دي مش بتتظبط من الويندوز، ظبطها من زراير الشاشة."
+            lvl = await asyncio.to_thread(system.set_brightness, cur + (20 if m[1] in ("علي", "على", "ارفع", "زود") else -20))
+            return f"السطوع بقى {lvl} في المية."
+        if m := re.fullmatch(r"(شغل|شغلي|فعل|فعلي|اعمل|حول\s+لل?|اقفل|اقفلي|الغي|وقف)\s*(?:ال)?(?:دارك مود|وضع (?:ال)?(?:داكن|ليلي|مظلم)|لايت مود|وضع (?:ال)?(?:فاتح|نهاري))", t):
+            light = "لايت" in t or "فاتح" in t or "نهاري" in t
+            off = m[1] in ("اقفل", "اقفلي", "الغي", "وقف")
+            dark = (not light) != off
+            await asyncio.to_thread(system.set_dark_mode, dark)
+            return "شغلت الدارك مود." if dark else "رجعت الوضع الفاتح."
+        if re.fullmatch(r"(?:صغر|صغري|خبي|اخفي)\s+(?:كل\s+)?(?:حاجه|حاجة|الشبابيك|النوافذ|كله)|(?:وريني|اظهر|اظهري|روح على|روحي على)\s+(?:ال)?(?:ديسكتوب|سطح المكتب)", t):
+            await asyncio.to_thread(system.show_desktop)
+            return "ده سطح المكتب."
+        if m := re.fullmatch(r"(?:افتح|افتحي|وريني)?\s*(?:ال)?(?:اعدادات|إعدادات|سيتنجز|ستنجز)\s*(?:ال)?(.*)", t):
+            page = AR_SETTINGS.get(m[1].strip(), m[1].strip()) if m[1].strip() else ""
+            if ARABIC.search(page):
+                page = ""
+            await asyncio.to_thread(system.open_settings, page)
+            return "فتحت الإعدادات."
+        if m := re.fullmatch(r"(صغر|صغري|كبر|كبري|روح على|روحي على|حولني على|حولني ل|افتحلي نافذة|وريني)\s+(.+)", t):
+            target = AR_APPS.get(m[2].strip(), m[2].strip())
+            if ARABIC.search(target):
+                return None
+            act = "minimize" if m[1].startswith("صغر") else "maximize" if m[1].startswith("كبر") else "focus"
+            try:
+                await self._window(target, act, on_step)
+            except LookupError:
+                return None
+            return {"minimize": "صغرته.", "maximize": "كبرته.", "focus": f"ده {target}."}[act]
+        if re.fullmatch(r"(?:ايه|إيه|ايش|وش)?\s*(?:ال)?(?:اي بي|آي بي|ip)\s*(?:بتاعي|حقي)?|(?:انا|أنا)?\s*(?:متصل|واصل)\s*(?:بالنت|بالانترنت)?|(?:ال)?(?:نت|انترنت)\s+(?:شغال|واقع|فاصل)", t):
+            self.info = True
+            n = await asyncio.to_thread(system.network)
+            net = "النت شغال" if n["online"] else "النت فاصل"
+            return f"{net}، والآي بي بتاعك {n['ip'] or 'مش متاح'}" + (f"، وانت على واي فاي {n['wifi']}." if n["wifi"] else ".")
+        return None
+
     @staticmethod
     def join(items: list) -> str:
         items = list(items)
@@ -1009,7 +1263,7 @@ class Nova:
         try:
             files = {p.name: p.stat().st_size for p in d.iterdir() if p.is_file()}
         except OSError:
-            return
+            files = {}  # no folder yet: what appears in it later is new, so announce it
         st = self.alert_state
         partial = (".crdownload", ".part", ".tmp", ".download", ".opdownload", ".partial")
         if "dl_seen" not in st:

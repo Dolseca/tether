@@ -12,6 +12,7 @@ from pathlib import Path
 import apps
 import assistant as A
 import control
+import system
 
 
 def _txt(s) -> list:
@@ -62,6 +63,12 @@ def tool_specs() -> list:
         {"name": "claude_code_activity", "description": "Recent Claude Code activity on the PC: finished tasks, requests waiting for approval, background tasks and their results.", "inputSchema": S()},
         {"name": "start_claude_task", "description": "Start Claude Code on a coding task in one of the user's projects, in the background. Confirm the task with the user first. mode: 'plan' (only plans, changes nothing), 'acceptEdits' (may edit files; shell commands are refused), 'manual' (asks permission, approvals go to the phone in Away mode).", "inputSchema": S({"project": s("Project folder name"), "task": s("Clear instructions for Claude Code"), "mode": {"type": "string", "enum": ["plan", "acceptEdits", "manual"]}}, ["project", "task"])},
         {"name": "power", "description": "lock, screen_off, sleep, shutdown, restart or cancel (a pending shutdown). Ask before shutdown/restart/sleep.", "inputSchema": S({"action": {"type": "string", "enum": ["lock", "screen_off", "sleep", "shutdown", "restart", "cancel"]}}, ["action"])},
+        {"name": "sound", "description": "PC speakers and microphone: read the volume, set it exactly, step it, mute/unmute the speakers or the mic.", "inputSchema": S({"action": {"type": "string", "enum": ["get", "set", "up", "down", "mute", "unmute", "mic_mute", "mic_unmute"]}, "level": i("0-100, for set"), "step": i("How much for up/down, default 10")}, ["action"])},
+        {"name": "display", "description": "Screen brightness (built-in/laptop screens only) and Windows dark/light mode.", "inputSchema": S({"brightness": i("0-100, optional"), "dark_mode": {"type": "boolean", "description": "true = dark, false = light; optional"}})},
+        {"name": "list_windows", "description": "The app windows open on the PC (front first), with ids for control_window.", "inputSchema": S()},
+        {"name": "control_window", "description": "Focus (switch to), minimize, maximize, restore, close (the app may ask to save) or snap a window left/right. Target by app or title words ('discord', 'chrome', 'notepad') or an id from list_windows; 'active' = the window in front. Use show_desktop to minimize everything.", "inputSchema": S({"window": s("App/title words, an id, or 'active'"), "action": {"type": "string", "enum": list(system.ACTIONS) + ["show_desktop"]}}, ["action"])},
+        {"name": "open_settings", "description": "Open a Windows Settings page by plain name: display, sound, bluetooth, wifi, network, night light, notifications, power, battery, storage, apps, default apps, startup apps, update, background, colors, taskbar, mouse, keyboard, printers, microphone, privacy, time, language, gaming... Empty = Settings home.", "inputSchema": S({"page": s("Page name")})},
+        {"name": "network_info", "description": "The PC's local IP, Wi-Fi name and signal, network adapters and whether the internet works.", "inputSchema": S()},
         {"name": "run_quick_action", "description": "Run one of the user's configured quick actions by name.", "inputSchema": S({"name": s("Action name")}, ["name"])},
     ]
 
@@ -272,6 +279,47 @@ async def call_tool(ctx, name: str, a: dict) -> tuple:
             mode = a.get("mode") if a.get("mode") in ("plan", "acceptEdits", "manual") else "acceptEdits"
             run = await ctx.bridge.start_run(a["task"], hit, mode)
             return _txt(f"Started in {Path(hit).name} ({mode}), run id {run.id}. You'll announce the result when it finishes."), False
+        if name == "sound":
+            act = a["action"]
+            if act == "get":
+                return _txt({**await asyncio.to_thread(system.volume), "mic_muted": await asyncio.to_thread(system.mic_muted)}), False
+            if act == "set":
+                return _txt(f"Volume {await asyncio.to_thread(system.set_volume, int(a.get('level', 50)))}%"), False
+            if act in ("up", "down"):
+                st = abs(int(a.get("step") or 10))
+                return _txt(f"Volume {await asyncio.to_thread(system.change_volume, st if act == 'up' else -st)}%"), False
+            if act in ("mute", "unmute"):
+                return _txt("Speakers muted" if await asyncio.to_thread(system.set_speaker_mute, act == "mute") else "Speakers on"), False
+            on = await asyncio.to_thread(system.set_mic_mute, act == "mic_mute")
+            return _txt("Mic muted" if on else "Mic on"), False
+        if name == "display":
+            out = []
+            if a.get("dark_mode") is not None:
+                out.append("Dark mode on" if await asyncio.to_thread(system.set_dark_mode, bool(a["dark_mode"])) else "Light mode on")
+            if a.get("brightness") is not None:
+                out.append(f"Brightness {await asyncio.to_thread(system.set_brightness, int(a['brightness']))}%")
+            if not out:
+                b = await asyncio.to_thread(system.brightness)
+                out.append(f"Brightness {b}%" if b is not None else "Brightness can't be read on this screen")
+                out.append("dark mode" if system.dark_mode() else "light mode")
+            return _txt(", ".join(out)), False
+        if name == "list_windows":
+            return _txt(await asyncio.to_thread(system.windows)), False
+        if name == "control_window":
+            if a["action"] == "show_desktop":
+                await asyncio.to_thread(system.show_desktop)
+                return _txt("Showing the desktop"), False
+            target = (a.get("window") or "active").strip()
+            if target.lower() in ("active", "this", "current", ""):
+                target = next((w["id"] for w in await asyncio.to_thread(system.windows) if w["active"]), None)
+                if target is None:
+                    return _txt("No window is in front."), True
+            w = await asyncio.to_thread(system.window_action, target, a["action"])
+            return _txt(f"{a['action']} done: {w.get('app')} - {w.get('title')}"), False
+        if name == "open_settings":
+            return _txt(f"Opened ms-settings:{await asyncio.to_thread(system.open_settings, a.get('page') or '')}"), False
+        if name == "network_info":
+            return _txt(await asyncio.to_thread(system.network)), False
         if name == "power":
             if a["action"] in ("shutdown", "restart", "sleep") and not ctx.cfg["allow_power"]:
                 return _txt("Power controls are turned off in Tether's settings."), True

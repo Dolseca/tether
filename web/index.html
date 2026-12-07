@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#070b12">
+<meta name="theme-color" content="#121212">
 <title>Tether</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icons/icon.svg" type="image/svg+xml">
@@ -41,6 +41,7 @@
   <main>
     <!-- ============ NOVA ============ -->
     <section class="tab" id="tab-nova">
+      <div class="nova-main">
       <div class="nova-stage" id="novaStage">
         <button id="hudBtn" class="hud-btn" title="Full-screen HUD">HUD</button>
         <canvas id="orb" aria-hidden="true"></canvas>
@@ -48,6 +49,9 @@
         <p id="novaCaption" class="caption">Tap the orb and talk</p>
         <p id="novaSteps" class="steps" aria-live="polite"></p>
       </div>
+      </div>
+      <aside class="nova-side">
+      <h3 class="side-title">Quick</h3>
       <div class="chips" id="novaChips">
         <button data-say="Give me my briefing">Briefing</button>
         <button data-say="What's on my screen?">What's on my screen?</button>
@@ -61,6 +65,8 @@
       </div>
       <div id="remindersBox"></div>
       <div id="listsBox" class="lists"></div>
+      </aside>
+      <div class="nova-main nova-main-2">
       <ul id="novaChat" class="chat"></ul>
       <form id="novaForm" class="askbar">
         <button type="button" id="micBtn" class="mic" aria-label="Speak"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
@@ -71,6 +77,8 @@
         <label class="check"><input type="checkbox" id="convMode"> Conversation mode</label>
         <label class="check hidden" id="wakeWrap"><input type="checkbox" id="wakeWord"> <span id="wakeLabel">“Hey Nova”</span></label>
         <label class="check"><input type="checkbox" id="speakHere"> Speak replies</label>
+        <label class="check hidden" id="arWrap" title="Talk to her in Arabic from this device"><input type="checkbox" id="arMic"> عربي</label>
+      </div>
       </div>
     </section>
 
@@ -199,6 +207,36 @@
     <section class="tab hidden" id="tab-pc">
       <div class="stats" id="stats"></div>
 
+      <h2>Sound and screen</h2>
+      <div class="card sys">
+        <label class="slider"><span class="sys-lbl">Volume</span> <input type="range" id="sysVol" min="0" max="100" step="1"><output id="sysVolOut">–</output></label>
+        <label class="slider hidden" id="sysBrightWrap"><span class="sys-lbl">Brightness</span> <input type="range" id="sysBright" min="0" max="100" step="5"><output id="sysBrightOut">–</output></label>
+        <div class="grid3">
+          <button class="btn" id="sysMute" aria-pressed="false">Mute</button>
+          <button class="btn" id="sysMic" aria-pressed="false">Mic</button>
+          <button class="btn" id="sysDark" aria-pressed="false">Dark mode</button>
+        </div>
+        <select id="sysSettings" aria-label="Open a Windows setting">
+          <option value="">Open a Windows setting…</option>
+          <option value="display">Display</option><option value="sound">Sound</option><option value="bluetooth">Bluetooth</option>
+          <option value="wifi">Wi-Fi</option><option value="network">Network</option><option value="night light">Night light</option>
+          <option value="notifications">Notifications</option><option value="power">Power</option><option value="storage">Storage</option>
+          <option value="apps">Installed apps</option><option value="startup apps">Startup apps</option><option value="default apps">Default apps</option>
+          <option value="update">Windows Update</option><option value="background">Wallpaper</option><option value="mouse">Mouse</option>
+          <option value="microphone">Microphone privacy</option><option value="gaming">Gaming</option><option value="">Settings home</option>
+        </select>
+        <p class="hint" id="sysNet"></p>
+      </div>
+
+      <div class="section-head">
+        <h2>Open windows</h2>
+        <div class="row">
+          <button class="btn small" id="sysDesktop">Show desktop</button>
+          <button class="btn small" id="winBtn">Refresh</button>
+        </div>
+      </div>
+      <ul id="winList" class="list compact"></ul>
+
       <div class="section-head">
         <h2>Screen</h2>
         <div class="row">
@@ -275,7 +313,7 @@
           <select id="aListenModel" data-save="listen_model"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option></select>
         </label>
         <label class="field">Language you speak
-          <select id="aLang" data-save="language"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
+          <select id="aLang" data-save="language"><option value="auto">English + Arabic (she tells them apart)</option><option value="en-US">English only (US, fastest)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
         </label>
         <label class="field">Keyboard shortcut to talk <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off" data-save="hotkey"></label>
         <p class="hint" id="aHotkeyHint"></p>

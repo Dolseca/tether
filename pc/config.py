@@ -63,7 +63,7 @@ DEFAULTS = {
         "speak_on_pc": False,       # also speak replies on the PC speakers
         "announce": True,           # say Claude Code alerts and reminders out loud
         "location": "",             # city for weather; empty = guess from the PC's internet address
-        "language": "en-US",        # speech recognition language
+        "language": "auto",         # what you speak: "auto" = English and Arabic, or en-US, en-GB, ar-EG, ar-SA, ...
         "idle_minutes": 30,         # close the AI process after this long unused (new conversation)
         "hotkey": "ctrl+alt+n",     # press anywhere on the PC and she listens (empty = off)
         # On-PC speech recognition (Whisper): "wake" = always listen for "Hey Nova" in the background,
@@ -122,6 +122,11 @@ def load() -> dict:
     if cfg.get("schema", 0) < 5:  # 3.3: "Hey Nova" on the PC is on unless you turned it off
         cfg["assistant"].setdefault("listen", {})["wake"] = True
         cfg["schema"] = 5
+        changed = True
+    if cfg.get("schema", 0) < 6:  # 3.4: she understands Arabic too (English + Arabic, picked per sentence)
+        if cfg["assistant"].get("language") in ("en-US", "", None):
+            cfg["assistant"]["language"] = "auto"
+        cfg["schema"] = 6
         changed = True
     if changed:
         save(cfg)

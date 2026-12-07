@@ -40,6 +40,8 @@ SOUNDS_DIR = config.DATA_DIR / "sounds"
 RATE = 16000
 CHUNK = 512                          # 32 ms, what the Silero VAD wants
 MODELS = {"base": "Fast", "small": "Accurate", "medium": "Most accurate (slower)"}
+SURE = -0.4                          # quick-model confidence above which its words are used as they are
+ARABIC = re.compile("[؀-ۿ]")
 
 np = None  # imported once the voice pack is ready
 
@@ -205,6 +207,7 @@ class Listener:
         self.vocab = ""
         self.vocab_t = 0.0
         self.heard = ""
+        self.lang = "en"           # language of the last thing you said
         self.recent = collections.deque(maxlen=8)   # what she heard lately, shown in Settings
         self.devices = []
 
@@ -325,22 +328,43 @@ class Listener:
         return None
 
     def _model_names(self):
-        lang = (self.T.cfg["assistant"].get("language") or "en-US").split("-")[0].lower()
+        """(wake model, command model, language). language "auto" = English and Arabic, told apart per sentence."""
+        code = self.T.cfg["assistant"].get("language") or "en-US"
+        lang = "auto" if code == "auto" else code.split("-")[0].lower()
         size = self.cfg().get("model", "small")
         size = size if size in MODELS else "small"
         en = lang == "en"
-        return (("base.en" if en else "base"), (f"{size}.en" if en else size), lang)
+        # "auto": the English-only quick model hears "Hey Nova" best; a small multilingual one tells the languages apart
+        return (("base.en" if en or lang == "auto" else "base"), (f"{size}.en" if en else size), lang)
+
+    def _language(self, audio) -> str:
+        """The language of this audio: the configured one, or English vs Arabic when both are on."""
+        _, _, lang = self._model_names()
+        if lang != "auto":
+            return lang
+        try:
+            _l, _p, probs = self.models["lid"][1].detect_language(audio=audio)
+            probs = dict(probs)
+            return "ar" if probs.get("ar", 0) > probs.get("en", 0) else "en"
+        except Exception as e:
+            print(f"[listen] language: {e}")
+            return "en"
 
     def _load_models(self):
         from faster_whisper import WhisperModel
-        wake_name, cmd_name, _ = self._model_names()
+        wake_name, cmd_name, lang = self._model_names()
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
         threads = os.cpu_count() or 4
-        for role, name, th in (("wake", wake_name, 4), ("cmd", cmd_name, max(2, threads - 2))):
+        roles = [("wake", wake_name, 4), ("cmd", cmd_name, max(2, threads - 2))]
+        if lang == "auto":
+            roles.append(("lid", "base", 4))      # language identification
+        else:
+            self.models.pop("lid", None)
+        for role, name, th in roles:
             if self.models.get(role, (None,))[0] == name:
                 continue
-            other = self.models.get("wake" if role == "cmd" else "cmd")
-            if other and other[0] == name:
+            other = next((m for r, m in self.models.items() if r != role and m[0] == name), None)
+            if other:
                 self.models[role] = other
                 continue
             fresh = not any(MODELS_DIR.glob(f"models--Systran--faster-whisper-{name}"))
@@ -454,7 +478,7 @@ class Listener:
                 continue
             seg.append(chunk)
             silent = silent + 1 if p < 0.35 else 0
-            end_after = 26 if mode == "command" else 16          # 0.8 s / 0.5 s of quiet ends it
+            end_after = 21 if mode == "command" else 16          # 0.65 s / 0.5 s of quiet ends it
             limit = 30 * RATE / CHUNK if mode == "command" else 12 * RATE / CHUNK
             if silent >= end_after or len(seg) >= limit:
                 audio = np.concatenate(seg)
@@ -470,39 +494,53 @@ class Listener:
                     self._maybe_wake(audio)
 
     # ---------------------------------------------------------- understanding
+    AR_NAMES = {"nova": ["نوفا", "نوفى", "نوڤا", "نوفه", "نوفة", "نوفاا", "لنوفا"]}
+
     def _names(self) -> list:
         n = (self.T.cfg["assistant"].get("name") or "Nova").lower()
         extra = {"nova": ["nova", "nover", "novah", "noba", "novia", "noah va", "no va", "know va", "nava"]}.get(n, [])
-        return [n] + extra
+        return [n] + extra + self.AR_NAMES.get(n, [])
 
     def _find_wake(self, text: str):
-        """Index just after the wake word in `text`, or -1."""
+        """Index just after the wake word in `text`, or -1. Works for English and Arabic ("يا نوفا")."""
         low = re.sub(r"[^\w' ]", " ", text.lower())
         words = low.split()
         names = self._names()
         main = names[0]
+        ar_main = (self.AR_NAMES.get(main) or [""])[0]
         for i in range(min(len(words), 6)):
             for span in (1, 2):
                 w = " ".join(words[i:i + span])
                 if not w:
                     continue
-                if w in names or (span == 1 and len(w) >= 3 and difflib.SequenceMatcher(None, w, main).ratio() >= 0.75):
+                ref = ar_main if (ar_main and ARABIC.search(w)) else main
+                if w in names or (span == 1 and len(w) >= 3 and difflib.SequenceMatcher(None, w, ref).ratio() >= 0.75):
                     # cut the original text after the same number of words
                     toks = re.findall(r"\S+", text)
                     return len(" ".join(toks[:i + span])) if i + span <= len(toks) else len(text)
         return -1
 
-    def _transcribe(self, role: str, audio, prompt: str = "") -> str:
+    def _transcribe(self, role: str, audio, prompt: str = "", lang: str = "en"):
+        """(text, confidence). Confidence is Whisper's average log-probability (0 = sure, below -0.5 = shaky)."""
         name, model = self.models[role]
-        _, _, lang = self._model_names()
+        if name.endswith(".en"):
+            lang = "en"
         segs, _info = model.transcribe(
-            audio, language=lang, beam_size=1 if role == "wake" else 5, best_of=1, temperature=0.0,
+            audio, language=lang, beam_size=1 if role == "wake" else 2, best_of=1, temperature=0.0,
             condition_on_previous_text=False, without_timestamps=True, vad_filter=False,
             initial_prompt=prompt or None, no_speech_threshold=0.6, log_prob_threshold=-1.0)
-        text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
-        return re.sub(r"\s+", " ", text)
+        segs = [s for s in segs if s.no_speech_prob < 0.8]
+        text = re.sub(r"\s+", " ", " ".join(s.text.strip() for s in segs).strip())
+        conf = min((s.avg_logprob for s in segs), default=-9.0)
+        return text, conf
 
-    def _vocab(self) -> str:
+    def _wake_prompt(self, lang: str) -> str:
+        nm = self._names()[0]
+        if lang == "ar":
+            return f"يا {(self.AR_NAMES.get(nm) or [nm.title()])[0]}،"
+        return f"Hey {nm.title()}."
+
+    def _vocab(self, lang: str = "en") -> str:
         if time.time() - self.vocab_t > 600:
             try:
                 import apps
@@ -512,7 +550,7 @@ class Listener:
                 names, total = [], 0
                 for n in games + start:
                     n = re.sub(r"[™®©]", "", n)
-                    if total + len(n) > 520:
+                    if total + len(n) > 320:   # a longer prompt makes every transcription slower
                         break
                     names.append(n)
                     total += len(n) + 2
@@ -521,6 +559,9 @@ class Listener:
                 self.vocab = ""
             self.vocab_t = time.time()
         nm = self.T.cfg["assistant"].get("name") or "Nova"
+        if lang == "ar":
+            ar = (self.AR_NAMES.get(nm.lower()) or [nm])[0]
+            return f"يا {ar}، افتحي سبوتيفاي. يا {ar}، الجو عامل ايه النهارده؟ البرامج والألعاب: {self.vocab}."
         return f"{nm}, open Spotify. {nm}, what's the weather? Apps and games on this PC: {self.vocab}."
 
     HALLUCINATIONS = re.compile(r"^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|subtitles by .*|\[.*\]|\(.*\))$", re.I)
@@ -528,22 +569,31 @@ class Listener:
     def _maybe_wake(self, audio):
         if len(audio) < RATE * 0.35:
             return
-        text = self._transcribe("wake", audio, f"Hey {self._names()[0].title()}.")
+        lang = self._language(audio)
+        # Arabic: the quick model mishears it, so the accurate one listens straight away (and hears the command too)
+        role = "cmd" if lang == "ar" else "wake"
+        text, conf = self._transcribe(role, audio, self._wake_prompt(lang) if role == "wake" else self._vocab(lang), lang)
         if not text or self.HALLUCINATIONS.match(text):
             return
         cut = self._find_wake(text)
         self._note(text, cut >= 0)
         if cut < 0:
             return
-        rest = text[cut:].strip(" ,.!?")
-        print(f"[listen] wake: {text!r}")
+        rest = text[cut:].strip(" ,.!?،؟")
+        print(f"[listen] wake ({lang}, {conf:.2f}): {text!r}")
         self._stop_nova_voice()
+        self.lang = lang
         if len(rest) >= 3:
             chime("wake")
+            same_model = role == "cmd" or self.models["wake"][0] == self.models["cmd"][0]
+            if same_model or conf >= SURE:
+                # the quick model was sure: answer now instead of listening to it all again (saves 1.5 to 3 s)
+                self._dispatch(rest)
+                return
             self._set("hearing", "Got it…")
-            full = self._transcribe("cmd", audio, self._vocab())  # same audio, the accurate model
+            full, _ = self._transcribe("cmd", audio, self._vocab(lang), lang)  # same audio, the accurate model
             c2 = self._find_wake(full)
-            command = (full[c2:] if c2 >= 0 else full).strip(" ,.!?") or rest
+            command = (full[c2:] if c2 >= 0 else full).strip(" ,.!?،؟") or rest
             self._dispatch(command)
         else:
             self.followup = False
@@ -553,7 +603,9 @@ class Listener:
         if len(audio) < RATE * 0.3:
             return
         self._set("hearing", "Understanding…")
-        text = self._transcribe("cmd", audio, self._vocab())
+        lang = self._language(audio)
+        self.lang = lang
+        text, _ = self._transcribe("cmd", audio, self._vocab(lang), lang)
         if not text or self.HALLUCINATIONS.match(text):
             if not self.followup:
                 self._set("listening", "I didn't catch that.")
@@ -563,7 +615,7 @@ class Listener:
         self._note(text, True)
         c = self._find_wake(text)
         if 0 <= c and c < 12:  # "Nova, ..." said after the chime anyway
-            text = text[c:].strip(" ,.!?")
+            text = text[c:].strip(" ,.!?،؟")
             if not text:  # just her name: she's listening already
                 self.followup = False
                 self.want_command.set()

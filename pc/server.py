@@ -29,6 +29,7 @@ import assistant
 import clipboard_win as clip
 import config
 import control
+import system
 import listen
 import mcp
 import push
@@ -41,7 +42,7 @@ def warm_apps():
     apps.all_apps()
     apps.refresh_in_background()
 
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"
@@ -288,8 +289,8 @@ async def auth_mw(request: web.Request, handler):
         resp = await handler(request)
     except web.HTTPException:
         raise
-    except (ValueError, RuntimeError, OSError) as e:
-        return web.json_response({"error": str(e)}, status=400)
+    except (ValueError, RuntimeError, OSError, LookupError) as e:
+        return web.json_response({"error": str(e).strip("'\"")}, status=400)
     if isinstance(resp, web.StreamResponse) and p.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -485,6 +486,45 @@ async def api_stats(request):
 
 async def api_processes(request):
     return web.json_response(await asyncio.to_thread(control.processes))
+
+
+async def api_sys(request):
+    st = await asyncio.to_thread(system.state)
+    if request.query.get("brightness"):
+        st["brightness"] = await asyncio.to_thread(system.brightness)
+    return web.json_response(st)
+
+
+async def api_sys_net(request):
+    return web.json_response(await asyncio.to_thread(system.network))
+
+
+async def api_sys_post(request):
+    """One PC setting at a time: {"op": "volume"|"mute"|"mic"|"brightness"|"dark"|"window"|"desktop"|"settings", ...}."""
+    d = await body(request)
+    op = str(d.get("op", ""))
+    if op == "volume":
+        return ok(volume=await asyncio.to_thread(system.set_volume, int(d.get("level", 50))))
+    if op == "mute":
+        return ok(muted=await asyncio.to_thread(system.set_speaker_mute, d.get("on")))
+    if op == "mic":
+        return ok(mic_muted=await asyncio.to_thread(system.set_mic_mute, d.get("on")))
+    if op == "brightness":
+        return ok(brightness=await asyncio.to_thread(system.set_brightness, int(d.get("level", 50))))
+    if op == "dark":
+        return ok(dark=await asyncio.to_thread(system.set_dark_mode, bool(d.get("on"))))
+    if op == "window":
+        action = str(d.get("action", ""))
+        if action == "close" and not T.cfg["allow_kill_process"]:
+            raise PermissionError("closing apps is turned off in config.json")
+        w = await asyncio.to_thread(system.window_action, int(d.get("id", 0)), action)
+        return ok(window=w)
+    if op == "desktop":
+        await asyncio.to_thread(system.show_desktop)
+        return ok()
+    if op == "settings":
+        return ok(page=await asyncio.to_thread(system.open_settings, str(d.get("page", ""))))
+    raise ValueError(f"unknown op: {op}")
 
 
 async def api_kill(request):
@@ -746,6 +786,7 @@ async def api_tts(request):
         raise ValueError("no text")
     if v not in voice.VOICE_IDS or not re.fullmatch(r"[+-]\d{1,2}%", rate) or not re.fullmatch(r"[+-]\d{1,2}Hz", pitch):
         raise ValueError("bad voice settings")
+    v = voice.voice_for(text, v, a.get("language", ""))
     path = voice.cached_path(text, v, rate, pitch)
     if path.exists():
         return web.FileResponse(path, headers={"Content-Type": "audio/mpeg", "Cache-Control": "private, max-age=86400"})
@@ -948,6 +989,9 @@ def build_app() -> web.Application:
     r.add_get("/api/stats", api_stats)
     r.add_get("/api/processes", api_processes)
     r.add_post("/api/kill", api_kill)
+    r.add_get("/api/sys", api_sys)
+    r.add_post("/api/sys", api_sys_post)
+    r.add_get("/api/sys/net", api_sys_net)
     r.add_post("/api/action/{i}", api_action)
     r.add_post("/api/away", api_away)
     r.add_post("/api/ring", api_ring)

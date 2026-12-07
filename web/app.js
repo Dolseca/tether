@@ -182,7 +182,7 @@ function showTab(name) {
   $$(".bottom button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach(t => t.classList.toggle("hidden", t.id !== "tab-" + name));
   store.set("tab", name);
-  if (name === "pc") refreshScreen();
+  if (name === "pc") { refreshScreen(); loadSys(true); loadNet(); }
   if (typeof novaTabShown === "function") novaTabShown(name === "nova");
   window.scrollTo(0, 0);
 }
@@ -545,6 +545,62 @@ $$("[data-power]").forEach(b => b.addEventListener("click", () => {
   guard(() => post("/api/power", { action: b.dataset.power }), b.textContent + ": sent");
 }));
 $("#ringPcBtn").addEventListener("click", () => guard(() => post("/api/ring", { target: "pc" }), "PC is beeping"));
+/* sound, screen and windows */
+const sysOp = (body) => post("/api/sys", body);
+function pressed(b, on, onText, offText) { b.setAttribute("aria-pressed", on ? "true" : "false"); b.textContent = on ? onText : offText; }
+function renderSys(st) {
+  if (st.volume != null && document.activeElement !== $("#sysVol")) { $("#sysVol").value = st.volume; $("#sysVolOut").textContent = st.volume + "%"; }
+  $("#sysVol").disabled = st.volume == null;
+  pressed($("#sysMute"), !!st.muted, "Unmute", "Mute");
+  $("#sysMic").disabled = st.mic_muted == null;
+  pressed($("#sysMic"), !!st.mic_muted, "Mic is off", "Mic is on");
+  pressed($("#sysDark"), !!st.dark, "Dark mode", "Light mode");
+  if ("brightness" in st) {
+    $("#sysBrightWrap").classList.toggle("hidden", st.brightness == null);
+    if (st.brightness != null) { $("#sysBright").value = st.brightness; $("#sysBrightOut").textContent = st.brightness + "%"; }
+  }
+  if (st.windows) renderWindows(st.windows);
+}
+function renderWindows(wins) {
+  const acts = (w) => [
+    el("button", { class: "btn small", onclick: () => winAct(w, "focus") }, "Show"),
+    el("button", { class: "btn small", onclick: () => winAct(w, w.minimized ? "restore" : "minimize") }, w.minimized ? "Restore" : "Hide"),
+    el("button", { class: "btn small", onclick: () => { if (confirm(`Close ${w.app || "this window"} on the PC? It may ask to save first.`)) winAct(w, "close"); } }, "Close"),
+  ];
+  $("#winList").replaceChildren(...(wins.length ? wins.map(w => el("li", { class: "item win" + (w.active ? " active" : "") },
+    el("div", { class: "win-name" }, el("strong", {}, w.app || "Window"), el("div", { class: "muted" }, w.title)),
+    el("div", { class: "win-acts" }, ...acts(w)))) : [el("li", { class: "item muted" }, "No windows open.")]));
+}
+async function winAct(w, action) {
+  await guard(() => sysOp({ op: "window", id: w.id, action }));
+  setTimeout(loadSys, 350);
+}
+async function loadSys(full) {
+  try { renderSys(await api("/api/sys" + (full ? "?brightness=1" : ""))); } catch (e) { /* offline: keep the last view */ }
+}
+let volTimer = null;
+$("#sysVol").addEventListener("input", (e) => {
+  $("#sysVolOut").textContent = e.target.value + "%";
+  clearTimeout(volTimer); volTimer = setTimeout(() => guard(() => sysOp({ op: "volume", level: +e.target.value })), 120);
+});
+$("#sysBright").addEventListener("change", (e) => guard(async () => { const r = await sysOp({ op: "brightness", level: +e.target.value }); $("#sysBrightOut").textContent = r.brightness + "%"; }));
+$("#sysBright").addEventListener("input", (e) => { $("#sysBrightOut").textContent = e.target.value + "%"; });
+$("#sysMute").addEventListener("click", () => guard(async () => { const r = await sysOp({ op: "mute" }); pressed($("#sysMute"), r.muted, "Unmute", "Mute"); }));
+$("#sysMic").addEventListener("click", () => guard(async () => { const r = await sysOp({ op: "mic" }); pressed($("#sysMic"), r.mic_muted, "Mic is off", "Mic is on"); }));
+$("#sysDark").addEventListener("click", () => guard(async () => {
+  const r = await sysOp({ op: "dark", on: $("#sysDark").getAttribute("aria-pressed") !== "true" }); pressed($("#sysDark"), r.dark, "Dark mode", "Light mode");
+}));
+$("#sysSettings").addEventListener("change", (e) => {
+  const page = e.target.value, label = e.target.selectedOptions[0].textContent; e.target.selectedIndex = 0;
+  guard(() => sysOp({ op: "settings", page }), "Opened " + label + " on the PC");
+});
+$("#sysDesktop").addEventListener("click", () => guard(async () => { await sysOp({ op: "desktop" }); setTimeout(loadSys, 350); }));
+$("#winBtn").addEventListener("click", () => loadSys());
+async function loadNet() {
+  const n = await api("/api/sys/net").catch(() => null); if (!n) return;
+  $("#sysNet").textContent = [n.ip && "IP " + n.ip, n.wifi ? "Wi-Fi " + n.wifi + (n.signal ? " (" + n.signal + ")" : "") : (n.adapters[0] || {}).name,
+    n.online ? "internet OK" : "no internet"].filter(Boolean).join(" · ");
+}
 $("#procBtn").addEventListener("click", loadProcs);
 async function loadProcs() {
   const procs = await guard(() => api("/api/processes")); if (!procs) return;

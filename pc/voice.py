@@ -10,6 +10,7 @@ import hashlib
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import config
@@ -79,31 +80,173 @@ def cached_path(text, voice, rate, pitch) -> Path:
     return TTS_DIR / f"{_key(text, voice, rate, pitch)}.mp3"
 
 
-async def stream(text: str, voice: str, rate: str, pitch: str):
-    """Yields mp3 chunks as they are generated and caches the full file."""
-    if edge_tts is None:
-        raise RuntimeError("edge-tts is not installed (pip install edge-tts)")
-    TTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = cached_path(text, voice, rate, pitch)
-    parts = []
-    comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-    async for chunk in comm.stream():
-        if chunk["type"] == "audio":
-            parts.append(chunk["data"])
-            yield chunk["data"]
-    if parts:
-        tmp = path.with_suffix(".part")
-        tmp.write_bytes(b"".join(parts))
-        tmp.replace(path)
+ARABIC = re.compile("[؀-ۿ]")
+
+
+def voice_for(text: str, voice: str, language: str = "") -> str:
+    """Arabic sentences get an Arabic voice, English ones an English voice, whatever voice is picked."""
+    ar = len(ARABIC.findall(text)) >= max(3, len(re.sub(r"\W", "", text)) * 0.3)
+    if ar and not voice.startswith("ar-"):
+        return "ar-SA-ZariyahNeural" if language == "ar-SA" else "ar-EG-SalmaNeural"
+    if not ar and voice.startswith("ar-") and re.search(r"[A-Za-z]{3}", text):
+        return "en-US-AvaMultilingualNeural"
+    return voice
+
+
+class _Job:
+    """One sentence being turned into speech. Everyone who wants it (the PC speakers, the phone,
+    a prefetch) shares this one request and can read the audio while it's still arriving."""
+
+    def __init__(self, text, voice, rate, pitch):
+        self.text, self.voice, self.rate, self.pitch = text, voice, rate, pitch
+        self.path = cached_path(text, voice, rate, pitch)
+        self.chunks: list = []
+        self.done = False
+        self.error = None
+        self.task = None
+
+    async def read(self):
+        """The audio as it arrives (async)."""
+        i = 0
+        while True:
+            if i < len(self.chunks):
+                yield self.chunks[i]
+                i += 1
+            elif self.done:
+                if self.error and not self.chunks:
+                    raise self.error
+                return
+            else:
+                await asyncio.sleep(0.015)
+
+
+_jobs: dict = {}
+_gate = None            # one sentence at a time: several at once make every one of them slow
+HEDGE_AFTER = 1.2       # no sound yet after this long: ask again in parallel and use whichever answers first
+GIVE_UP_AFTER = 9.0
+
+
+async def _first_audio(job: _Job):
+    """Opens one request; returns (stream, first audio bytes)."""
+    it = edge_tts.Communicate(job.text, job.voice, rate=job.rate, pitch=job.pitch).stream()
+    try:
+        async for c in it:
+            if c["type"] == "audio":
+                return it, c["data"]
+        raise RuntimeError("the voice service sent no audio")
+    except BaseException:
+        await _close(it)
+        raise
+
+
+async def _close(it):
+    try:
+        await it.aclose()
+    except BaseException:
+        pass
+
+
+async def _fetch(job: _Job):
+    """The service usually answers in under a second but sometimes stalls for 3 to 15 seconds.
+    A second request sent after a short wait answers fast nearly every time (hedged request)."""
+    tries, last, winner = [], None, None
+    end = time.time() + GIVE_UP_AFTER
+    next_try = 0.0
+    try:
+        while winner is None:
+            now = time.time()
+            pending = [t for t in tries if not t.done()]
+            if len(tries) < 3 and (now >= next_try or not pending):   # first try, a hedge, or the others failed
+                if tries:
+                    print(f"[voice] no audio yet, asking again ({len(tries) + 1})")
+                tries.append(asyncio.create_task(_first_audio(job)))
+                next_try = now + HEDGE_AFTER
+                pending = [t for t in tries if not t.done()]
+            if not pending:
+                raise last or RuntimeError("the voice service isn't answering")
+            if now >= end:
+                raise RuntimeError("the voice service is too slow right now")
+            wait = min(end, next_try) - now if len(tries) < 3 else end - now
+            await asyncio.wait(pending, timeout=max(0.01, wait), return_when=asyncio.FIRST_COMPLETED)
+            for t in tries:
+                if t.done() and not t.cancelled():
+                    if t.exception() is None:
+                        winner = t.result()
+                        break
+                    last = t.exception()
+    finally:
+        for t in tries:
+            if not t.done():
+                t.cancel()
+            elif not t.cancelled() and t.exception() is None and (winner is None or t.result() is not winner):
+                await _close(t.result()[0])
+    it, first = winner
+    job.chunks.append(first)
+    try:
+        while True:
+            c = await asyncio.wait_for(it.__anext__(), 10)
+            if c["type"] == "audio":
+                job.chunks.append(c["data"])
+    except StopAsyncIteration:
+        pass
+    except Exception as e:       # cut off half way: keep what arrived
+        print(f"[voice] stream ended early: {type(e).__name__}")
+    finally:
+        await _close(it)
+
+
+async def _run(job: _Job):
+    global _gate
+    if _gate is None:
+        _gate = asyncio.Semaphore(1)
+    try:
+        if edge_tts is None:
+            raise RuntimeError("edge-tts is not installed (pip install edge-tts)")
+        async with _gate:
+            await _fetch(job)
+        TTS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = job.path.with_suffix(".part")
+        tmp.write_bytes(b"".join(job.chunks))
+        tmp.replace(job.path)
         _prune()
+    except asyncio.CancelledError:
+        job.error = RuntimeError("stopped")
+        raise
+    except Exception as e:
+        job.error = e
+    finally:
+        job.done = True
+        _jobs.pop(job.path.name, None)
+
+
+def job(text: str, voice: str, rate: str, pitch: str) -> _Job:
+    """The (shared) speech for one sentence; starts it if nobody asked for it yet. Requests queue in order."""
+    path = cached_path(text, voice, rate, pitch)
+    j = _jobs.get(path.name)
+    if j:
+        return j
+    j = _Job(text, voice, rate, pitch)
+    if path.exists():
+        j.chunks, j.done = [path.read_bytes()], True
+        return j
+    _jobs[path.name] = j
+    j.task = asyncio.create_task(_run(j))
+    return j
+
+
+async def stream(text: str, voice: str, rate: str, pitch: str):
+    """Yields mp3 chunks as they are generated (and caches the full file)."""
+    async for c in job(text, voice, rate, pitch).read():
+        yield c
 
 
 async def synth(text: str, voice: str, rate: str, pitch: str) -> Path:
-    path = cached_path(text, voice, rate, pitch)
-    if not path.exists():
-        async for _ in stream(text, voice, rate, pitch):
-            pass
-    return path
+    j = job(text, voice, rate, pitch)
+    async for _ in j.read():
+        pass
+    if j.error and not j.path.exists():
+        raise j.error
+    return j.path
 
 
 def _prune(keep: int = 300):
@@ -113,7 +256,7 @@ def _prune(keep: int = 300):
 
 
 # ------------------------------------------------------------ PC speakers
-_play_lock = threading.Lock()
+_play_lock = threading.RLock()
 _mci = ctypes.windll.winmm.mciSendStringW
 
 
@@ -126,7 +269,90 @@ def _play_mp3_blocking(path: Path):
             _mci(f"close {alias}", None, 0, None)
 
 
+_stop = threading.Event()
+
+
+class _Growing:
+    """A file that's still being downloaded: read() waits for more bytes until the job is done."""
+
+    def __init__(self, j):
+        self.j, self.i, self.buf = j, 0, b""
+
+    def read(self, n=-1):
+        while True:
+            while self.i < len(self.j.chunks):
+                self.buf += self.j.chunks[self.i]
+                self.i += 1
+            done = self.j.done or _stop.is_set()
+            if self.buf and (n is not None and n >= 0 or done):   # a partial read is fine for the decoder
+                if n is None or n < 0:
+                    out, self.buf = self.buf, b""
+                else:
+                    out, self.buf = self.buf[:n], self.buf[n:]
+                return out
+            if done:
+                return b""
+            time.sleep(0.01)
+
+
+def _play_streaming(j) -> bool:
+    """Plays the speech while it's still arriving (needs the voice pack's PyAV + sounddevice).
+    False if that isn't available, so the caller can fall back."""
+    try:
+        import av
+        import numpy as np
+        import sounddevice as sd
+    except Exception:
+        return False
+    while not j.chunks and not j.done and not _stop.is_set():
+        time.sleep(0.01)
+    if _stop.is_set() or not j.chunks:
+        return True     # stopped before it started, or nothing to play (the caller reports the error)
+    box = av.open(_Growing(j), format="mp3", mode="r")
+    out = None
+    try:
+        rs = av.AudioResampler(format="s16", layout="mono", rate=24000)
+        out = sd.OutputStream(samplerate=24000, channels=1, dtype="int16", latency="low")
+        out.start()
+        for frame in box.decode(audio=0):
+            if _stop.is_set():
+                out.abort()
+                break
+            for r in rs.resample(frame):
+                out.write(np.ascontiguousarray(r.to_ndarray().reshape(-1, 1)))
+        else:
+            time.sleep(0.12)   # let the last samples out
+    finally:
+        box.close()
+        if out:
+            out.close()
+    return True
+
+
+def play_job_blocking(j) -> None:
+    """Speaks one sentence on the PC speakers, starting as soon as the first audio arrives."""
+    with _play_lock:
+        _stop.clear()
+        try:
+            if _play_streaming(j):
+                if j.error and not j.chunks:
+                    raise j.error
+                return
+        except Exception as e:
+            if not j.chunks:
+                raise
+            print(f"[voice] streaming playback: {e}; playing the file instead")
+    while not j.done and not _stop.is_set():
+        time.sleep(0.02)
+    if _stop.is_set():
+        return
+    if j.error and not j.path.exists():
+        raise j.error
+    _play_mp3_blocking(j.path)
+
+
 def stop_pc_audio():
+    _stop.set()
     _mci("stop nova", None, 0, None)
 
 
@@ -145,8 +371,7 @@ async def speak_on_pc(text: str, voice: str, rate: str, pitch: str):
     if not text:
         return
     try:
-        path = await synth(text, voice, rate, pitch)
-        await asyncio.to_thread(_play_mp3_blocking, path)
+        await asyncio.to_thread(play_job_blocking, job(text, voice_for(text, voice), rate, pitch))
     except Exception as e:
         print(f"[voice] neural voice failed ({e}); using Windows voice")
         await asyncio.to_thread(_sapi_blocking, text)

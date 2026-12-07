@@ -58,7 +58,7 @@ function bubble(m) {
         el("button", { class: "replay", "aria-label": "Say it again", onclick: () => { unlockAudio(); speak(m.text, true); } }, "↻"))
     : el("div", { class: "who" }, m.device === "pc" ? "You · PC" : "You · phone");
   const tools = m.steps && m.steps.length ? el("div", { class: "tools" }, m.steps.map(s => el("span", {}, s))) : null;
-  return el("li", { class: "bubble " + (m.role === "nova" ? "nova" : "user") }, who, m.text, tools);
+  return el("li", { class: "bubble " + (m.role === "nova" ? "nova" : "user"), dir: "auto" }, who, el("span", { class: "txt", dir: "auto" }, m.text), tools);
 }
 
 function addMsg(m) {
@@ -132,7 +132,7 @@ function renderNovaSettings() {
   setField("#aAnnounce", "checked", !!a.announce);
   setField("#aWeb", "checked", a.web !== false);
   setField("#aModel", "value", a.model || "auto");
-  setField("#aLang", "value", a.language || "en-US");
+  setField("#aLang", "value", a.language || "auto");
   setField("#aLoc", "value", a.location || "");
   setField("#aHotkey", "value", a.hotkey || "");
   const hk = state.nova.hotkey || {};
@@ -156,6 +156,9 @@ function renderNovaSettings() {
   $("#wakeWrap").classList.toggle("hidden", NOVA_DEVICE !== "pc" || MINI);
   setField("#wakeWord", "checked", !!ls.wake);
   wakeWanted = false;
+  // the PC hears both languages by itself; other devices pick one with the عربي switch
+  $("#arWrap").classList.toggle("hidden", NOVA_DEVICE === "pc" || (a.language || "auto") !== "auto");
+  $("#arMic").checked = store.get("arMic", false);
 }
 
 function renderListenHint() {
@@ -329,6 +332,7 @@ $("#novaForm").addEventListener("submit", (e) => {
   const t = $("#novaInput").value; $("#novaInput").value = ""; ask(t);
 });
 $$("#novaChips [data-say]").forEach(b => b.addEventListener("click", () => { unlockAudio(); ask(b.dataset.say); }));
+$("#arMic").addEventListener("change", (e) => { store.set("arMic", e.target.checked); toast(e.target.checked ? "اتكلم عربي، سامعاك" : "Listening in English"); });
 $("#speakHere").addEventListener("change", (e) => { store.set("speakHere", e.target.checked); if (!e.target.checked) stopSpeaking(); });
 $("#convMode").addEventListener("change", (e) => {
   store.set("convMode", e.target.checked);
@@ -359,7 +363,7 @@ function startListening() {
   if (wake) { pendingListen = true; try { wake.abort(); } catch {} return; }  // one recogniser at a time
   try {
     recog = new SR();
-    recog.lang = nset().language || "en-US";
+    recog.lang = srLang();
     recog.interimResults = true;
     recog.maxAlternatives = 1;
     heardFinal = false;
@@ -394,7 +398,7 @@ function startWake() {
   if (!wakeWanted || wake || recog || novaState !== "idle") return;
   try {
     const w = new SR();
-    w.lang = nset().language || "en-US";
+    w.lang = srLang();
     w.continuous = true; w.interimResults = true;
     w.onresult = (e) => {
       const name = novaName().toLowerCase();
@@ -463,6 +467,11 @@ function chunks(text) {
   }
   return out.map(s => s.trim()).filter(Boolean);
 }
+// The phone's own speech recognition hears one language at a time: with "English + Arabic", the عربي switch picks it.
+function srLang() {
+  const l = nset().language || "auto";
+  return l === "auto" ? (store.get("arMic", false) ? "ar-EG" : "en-US") : l;
+}
 function ttsUrl(text) { return authed("/api/tts?text=" + encodeURIComponent(text.slice(0, 1500))); }
 function speak(text, now = false) {
   if (!text) return;
@@ -509,7 +518,7 @@ function fallbackSpeak(text) {
   if (!window.speechSynthesis) { nextSpeech(); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text.replace(/https?:\/\/\S+/g, "the link"));
-  const lang = /[؀-ۿ]/.test(text) ? "ar" : (nset().language || "en-US");
+  const lang = /[؀-ۿ]/.test(text) ? "ar" : srLang();
   u.voice = femaleVoice(lang); u.lang = (u.voice && u.voice.lang) || lang;
   u.rate = 1 + (parseInt(nset().rate, 10) || 0) / 100;
   u.pitch = 1 + (parseInt(nset().pitch, 10) || 0) / 40;
@@ -568,7 +577,7 @@ function openHud() {
 }
 function closeHud() {
   clearInterval(hudTimer);
-  $("#tab-nova").prepend($("#novaStage"));
+  $("#tab-nova .nova-main").prepend($("#novaStage"));
   $("#hud").classList.add("hidden");
   document.documentElement.classList.remove("hud-open");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -639,11 +648,10 @@ function sizeOrb() {
 
 function drawOrb(now) {
   if (!orbRunning) return;
-  const W = sizeOrb(), c = W / 2, R = W * 0.3;
+  const W = sizeOrb(), c = W / 2, R = W * 0.27;
   const t = (now - t0) / 1000;
   const cs = getComputedStyle(document.documentElement);
-  const A = cs.getPropertyValue("--accent").trim() || "#38d6ff";
-  const B2 = cs.getPropertyValue("--accent-2").trim() || "#7b8cff";
+  const A = cs.getPropertyValue("--accent").trim() || "#ff6b2b";
   let target = 0.06 + 0.04 * Math.sin(t * 1.6);
   const live = novaState === "speaking" && analyser && speaking && audioEl && !audioEl.paused;
   if (live) {
@@ -656,62 +664,36 @@ function drawOrb(now) {
   level += (target - level) * 0.2;
 
   octx.clearRect(0, 0, W, W);
-  // glow core
-  const g = octx.createRadialGradient(c, c, 0, c, c, R * (1.05 + level * 0.5));
-  g.addColorStop(0, "rgba(255,255,255,0.95)");
-  g.addColorStop(0.18, A);
-  g.addColorStop(0.55, hexA(B2, 0.35));
-  g.addColorStop(1, hexA(A, 0));
-  octx.fillStyle = g;
-  octx.beginPath(); octx.arc(c, c, R * (1.05 + level * 0.5), 0, Math.PI * 2); octx.fill();
+  const P = cs.getPropertyValue("--panel-2").trim() || "#232323";
+  const M = cs.getPropertyValue("--muted").trim() || "#9a9a9a";
+  const active = novaState !== "idle";
+  // a plain disc with a solid dot that grows with her voice
+  octx.fillStyle = P;
+  octx.beginPath(); octx.arc(c, c, R * 1.08, 0, Math.PI * 2); octx.fill();
+  octx.fillStyle = active ? A : M;
+  octx.beginPath(); octx.arc(c, c, R * (0.3 + level * 0.32), 0, Math.PI * 2); octx.fill();
 
-  // reactive wave ring
-  octx.lineWidth = W * 0.008; octx.strokeStyle = hexA(A, 0.9);
-  octx.beginPath();
-  const N = 90;
-  for (let i = 0; i <= N; i++) {
-    const ang = (i / N) * Math.PI * 2;
-    let amp = 0;
-    if (live) amp = (freq[(i % 45) + 2] || 0) / 255;
-    else if (novaState === "speaking") amp = 0.5 + 0.5 * Math.sin(ang * 9 + t * 11) * Math.sin(ang * 3 - t * 4);
-    else amp = 0.5 + 0.5 * Math.sin(ang * 6 + t * (novaState === "listening" ? 6 : 2));
-    const r = R * 1.22 + amp * R * 0.18 * (0.3 + level);
-    const x = c + Math.cos(ang) * r, y = c + Math.sin(ang) * r;
-    i ? octx.lineTo(x, y) : octx.moveTo(x, y);
-  }
-  octx.closePath(); octx.stroke();
-
-  // HUD arcs
-  const speed = reduceMotion ? 0 : novaState === "thinking" ? 2.6 : novaState === "listening" ? 1.2 : 0.35;
-  arcs(c, R * 1.5, W * 0.006, t * speed, [0.0, 0.9, 1.3, 2.3, 3.2, 4.4, 5.0, 5.8], hexA(A, 0.75));
-  arcs(c, R * 1.68, W * 0.004, -t * speed * 0.7, [0.4, 1.9, 2.6, 3.9, 4.7, 6.0], hexA(B2, 0.6));
-  // tick ring
-  octx.strokeStyle = hexA(A, 0.35); octx.lineWidth = W * 0.003;
-  for (let i = 0; i < 60; i++) {
-    const ang = i / 60 * Math.PI * 2 + t * speed * 0.15;
-    const r1 = R * 1.82, r2 = R * (i % 5 ? 1.87 : 1.93);
-    octx.beginPath(); octx.moveTo(c + Math.cos(ang) * r1, c + Math.sin(ang) * r1); octx.lineTo(c + Math.cos(ang) * r2, c + Math.sin(ang) * r2); octx.stroke();
-  }
-  // listening ripples
-  if (novaState === "listening") {
-    for (let k = 0; k < 3; k++) {
-      const p = ((t * 0.8 + k / 3) % 1);
-      octx.strokeStyle = hexA(A, 0.5 * (1 - p)); octx.lineWidth = W * 0.004;
-      octx.beginPath(); octx.arc(c, c, R * (1.25 + p * 0.75), 0, Math.PI * 2); octx.stroke();
-    }
-  }
-  // wake word armed: a slow breathing dot at the top
-  if (wake && novaState === "idle") {
-    octx.fillStyle = hexA(A, 0.4 + 0.4 * Math.abs(Math.sin(t * 1.5)));
-    octx.beginPath(); octx.arc(c, c - R * 1.82, W * 0.012, 0, Math.PI * 2); octx.fill();
+  // a ring of bars: her voice when she speaks, a slow wave when she listens, a moving sweep when she thinks
+  const N = 72, inner = R * 1.32;
+  octx.lineCap = "round"; octx.lineWidth = Math.max(2, W * 0.011);
+  for (let i = 0; i < N; i++) {
+    const ang = (i / N) * Math.PI * 2 - Math.PI / 2;
+    let amp, alpha = 0.9, color = A;
+    if (live) amp = (freq[(i % 36) + 2] || 0) / 255;
+    else if (novaState === "speaking") amp = 0.35 + 0.35 * Math.abs(Math.sin(i * 0.7 + t * 9));
+    else if (novaState === "listening") amp = 0.3 + 0.25 * Math.sin(i * 0.5 + t * 6);
+    else if (novaState === "thinking") {
+      const d = ((i / N - (t * 0.6) % 1) + 1) % 1;            // distance behind the sweep
+      amp = 0.15; alpha = Math.max(0.15, 1 - d * 3);
+    } else { amp = 0.06 + 0.04 * Math.sin(i * 0.35 + t * 1.2); color = M; alpha = 0.55; }
+    const len = R * (0.06 + amp * 0.42);
+    octx.strokeStyle = hexA(color, alpha);
+    octx.beginPath();
+    octx.moveTo(c + Math.cos(ang) * inner, c + Math.sin(ang) * inner);
+    octx.lineTo(c + Math.cos(ang) * (inner + len), c + Math.sin(ang) * (inner + len));
+    octx.stroke();
   }
   requestAnimationFrame(drawOrb);
-}
-function arcs(c, r, w, rot, cuts, color) {
-  octx.strokeStyle = color; octx.lineWidth = w; octx.lineCap = "round";
-  for (let i = 0; i < cuts.length; i += 2) {
-    octx.beginPath(); octx.arc(c, c, r, cuts[i] + rot, (cuts[i + 1] ?? cuts[i] + 0.5) + rot); octx.stroke();
-  }
 }
 function hexA(hex, a) {
   const h = hex.replace("#", "");
