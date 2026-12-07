@@ -32,26 +32,28 @@ iPhone (or any browser) can still use Tether as a web app: scan the QR code in S
 
 ## Meet Nova
 
-Tap the glowing orb (or the mic) and talk, or type. On the PC, press **Ctrl+Alt+N** anywhere and a small Nova window pops up already listening. Try:
+Tap the glowing orb (or the mic) and talk, or type. On the PC, just say **"Hey Nova, …"** (turn it on once in Settings; it works with every window closed) or press **Ctrl+Alt+N** anywhere: a chime, then talk. Try:
 
 | Say | What happens |
 |---|---|
 | "Volume 30" · "pause" · "next song" · "mute" | Instant, no AI needed |
-| "Open Spotify" · "open Roblox Studio" · "play lofi on YouTube" | Finds any installed app or site |
+| "Open Spotify" · "open rdr2" · "play Sifu" · "play lofi on YouTube" | Finds any app or **game**: Start menu, Steam, Epic, and game folders on **every drive** (cracked or portable ones too), by name, nickname or initials |
+| "Launch Red Dead 2 from my crack games drive" | Drives by letter or by their name |
+| "Where's my Tropico game?" · "find the folder called mods on drive D" | Searches whole drives |
 | "Focus mode" · "gaming mode" · "good night" | Runs a **routine**: several steps in one go (edit them in Settings) |
 | "Add milk and eggs to my shopping list" · "what's on my to-do list?" | **Lists** that sync to every device |
 | "Set a timer for 10 minutes" · "remind me at 6 pm to call mom" | Spoken + phone notification when due |
 | "Every weekday at 9 remind me to check email" | Repeating reminders |
 | "Good morning" / "briefing" | Time, weather, PC health, what Claude finished, reminders, to-dos |
 | "What's on my screen?" · "what am I working on?" | She looks at the screen and knows which app is in front |
-| "Find my invoice from March and open it" | Searches your folders, opens documents (never programs) |
+| "Find my invoice from March and open it" | Searches your folders and opens it |
 | "Find my phone" · "send me a screenshot" | Rings the phone · screenshot lands in Sync |
 | "Tell Claude to fix the failing tests in my-game" | Starts **Claude Code** in that project; she announces when it's done |
 | "Create a routine called movie night: volume 50, open Netflix" | She builds routines for you |
 | "Remember my brother's birthday is March 3" | Saved to her memory (Settings → What she remembers) |
 | "Explain how black holes form" | Hard questions automatically go to a smarter model |
 
-**How she works:** simple commands run instantly on the PC (under half a second). Everything else goes to **Claude through your own Claude Code login** (no API key, nothing extra to pay), kept running in the background. Her reply **streams**: she starts speaking the first sentence while still writing the rest, and says a quick "let me look" before slow steps. With the **Auto** brain she uses the fast model for everyday things and a smarter one for explanations, plans and writing. Both brains share one conversation, including your instant commands. Claude gets a fixed set of Tether tools (volume, apps, screenshot, files, lists, routines, reminders, memory, clipboard, weather, power, Claude Code tasks…) through a local MCP connection and nothing else.
+**How she works:** simple commands run instantly on the PC (under half a second). Everything else goes to **Claude through your own Claude Code login** (no API key, nothing extra to pay), kept running in the background. Her reply **streams**: she starts speaking the first sentence while still writing the rest, and says a quick "let me look" before slow steps. With the **Auto** brain she uses the fast model for chit-chat, the smarter one for anything that needs the PC or some thought, and the smartest when you say "think hard". The brain is started in the background before you ask, so the first answer is quick too. If something isn't where she expects, she keeps trying (searches the drives, tries another name) before she asks you. Both brains share one conversation, including your instant commands. Claude gets a fixed set of Tether tools (volume, apps, screenshot, files, lists, routines, reminders, memory, clipboard, weather, power, Claude Code tasks…) through a local MCP connection and nothing else.
 
 **She tells you things without being asked:** when Claude finishes, reminders and timers, low battery, a nearly full disk, CPU maxed out for over a minute, a download that just finished, and (if you set a time) your daily briefing. Each can be turned off in Settings.
 
@@ -59,12 +61,13 @@ Tap the glowing orb (or the mic) and talk, or type. On the PC, press **Ctrl+Alt+
 
 **Hands-free:**
 - *Conversation mode*: after she answers she listens again, so you can talk back and forth.
-- *"Hey Nova"* (PC, while the Tether page is open): tick it under the chat and just say "Hey Nova, …".
-- *PC shortcut* (default Ctrl+Alt+N, change it in Settings): pops up the mini window, listening; it answers through the PC speakers.
+- *"Hey Nova" on the PC* (Settings → *Listen for "Hey Nova" on the PC*): she listens in the background, even with every window closed, and understands you with **Whisper running on your PC** (accurate, offline, and it knows the names of your apps and games). Say it in one go ("Hey Nova, open rdr2") or say her name, wait for the chime, then talk. When she asks you something back, just answer: she keeps listening for a few seconds.
+- *PC shortcut* (default Ctrl+Alt+N, change it in Settings) and the PC app's mic button: a chime, then talk; she answers through the PC speakers.
+- The first time, the PC downloads the speech engine (about 110 MB) and a speech model (about 250 MB for *Accurate*). Pick *Fast* or *Most accurate* in Settings.
 
 **HUD:** the **HUD** button opens a full-screen sci-fi dashboard: the orb, a big clock, weather, live CPU/memory/disk/battery rings, reminders, to-dos and Claude activity. Nice on a second monitor or an old tablet.
 
-> Voice input: the **Android app** uses the phone's own speech recogniser, so the mic works on plain home Wi-Fi. In the **PC app**, the mic (and Ctrl+Alt+N) opens the small Nova window, which listens. In a phone *browser*, voice needs a secure page (HTTPS through Tailscale, below); otherwise use the mic key on the keyboard.
+> Voice input: the **Android app** uses the phone's own speech recogniser, so the mic works on plain home Wi-Fi. In the **PC app**, the mic (and Ctrl+Alt+N and "Hey Nova") use Whisper on the PC. In a phone *browser*, voice needs a secure page (HTTPS through Tailscale, below); otherwise use the mic key on the keyboard.
 
 ---
 
@@ -170,7 +173,8 @@ On home Wi-Fi Tether works out of the box. To reach your PC from anywhere, and t
 
 - Nova's AI runs on **your Claude account** (same as Claude Code). What you ask her, screenshots she takes, the title of the window you have open, and file names she finds go to Anthropic like any Claude conversation.
 - Her voice is generated by Microsoft's online speech service (the text of each reply is sent there). Choose "This device's own voice (offline)" in Settings to avoid that.
-- Voice input uses your browser's speech service (Google on Chrome/Edge, Apple on Safari). With "Hey Nova" turned on, the PC page listens continuously while it's open, so audio goes to that service the whole time; leave it off if you'd rather not.
+- Voice input on the **PC** (Hey Nova, the shortcut, the PC app's mic) is recognised **on your PC** by Whisper; the audio never leaves it. Only the words she heard go to Claude, like typing them. The speech engine and models are downloaded once from this project's GitHub release and from Hugging Face.
+- Voice input in a **browser** uses the browser's speech service (Google on Chrome/Edge, Apple on Safari); the browser page's own "Hey Nova" sends audio there the whole time it's on.
 - Weather comes from wttr.in (it sees your city, or guesses it from your internet address).
 - Everything else (clipboard, files, memory, reminders, history) stays on your PC in `%LOCALAPPDATA%\Tether\data` (the app) or `pc/data/` (from source).
 - The Android app talks only to your PC and to GitHub (for its updates). Finding your PC means asking each address on your own Wi-Fi "are you Tether?"; nothing leaves your network.
@@ -202,10 +206,13 @@ On home Wi-Fi Tether works out of the box. To reach your PC from anywhere, and t
 | `update.auto_check` / `auto_install` | `true` / `true` | Look for new releases; install them by itself when idle |
 | `update.repo` | `Dolseca/tether` | Where updates come from |
 | `assistant.name` / `user_name` | `Nova` / `""` | Her name, and what she calls you |
-| `assistant.voice` / `rate` / `pitch` | Ava, `+4%`, `-2Hz` | Her voice |
+| `assistant.voice` / `rate` / `pitch` | Ava, `+12%`, `-2Hz` | Her voice |
 | `assistant.model` | `auto` | `auto` (fast, smarter when needed), `haiku`, `sonnet` or `opus` |
 | `assistant.personality` | `classic` | `classic`, `butler`, `bestie`, `sassy`, `minimal` |
-| `assistant.hotkey` | `ctrl+alt+n` | Shortcut that pops up the mini window (empty = off) |
+| `assistant.hotkey` | `ctrl+alt+n` | Shortcut: a chime, then she listens (empty = off) |
+| `assistant.listen.wake` | `false` | Listen for "Hey Nova" on the PC in the background |
+| `assistant.listen.model` | `small` | PC speech recognition: `base` (fast), `small` (accurate), `medium` (most accurate) |
+| `assistant.listen.follow_up` | `true` | Keep listening a few seconds after she asks you something |
 | `assistant.briefing_time` | `""` | e.g. `"08:00"`: she gives your briefing by herself |
 | `assistant.alerts` | all `true` | `battery`, `disk`, `cpu`, `downloads` |
 | `assistant.downloads_dir` | `""` | Folder watched for finished downloads (empty = Downloads) |
@@ -223,12 +230,14 @@ pc/            Python server (aiohttp)
   mcp.py       The MCP endpoint that serves those tools to Claude
   updater.py   Auto-update from GitHub releases
   voice.py     Neural text-to-speech (edge-tts), PC speaker playback
+  listen.py    "Hey Nova" on the PC: wake word + Whisper speech recognition (faster-whisper)
+  apps.py      Every app and game on the PC (Start menu, Steam, Epic, all drives), nicknames, drive labels
   clipboard_win.py, control.py, claude_bridge.py, push.py, config.py
 web/           The app (plain HTML/CSS/JS, no build step): app.js, nova.js (voice, orb, HUD, wake word),
                android.js (bridges the Android app's mic, clipboard and notifications), PWA files
 android/       The Android app (Java, no Gradle): WebView shell, pairing screen, share target, self-updater
 desktop/       The Windows app: Tether.exe (C#, WebView2), installer, update swap script
-build-android.ps1 / build-pc.ps1   Build dist/Tether.apk and dist/Tether-PC.zip
+build-android.ps1 / build-pc.ps1   Build dist/Tether.apk, dist/Tether-PC.zip and dist/Tether-Voice.zip
 tests/         e2e_test.py: end-to-end test against a running server
 hooks/         Claude Code hook script + installer
 tools/         release.py: publish a new version
@@ -242,7 +251,8 @@ setup.ps1      One-time setup;  start-tether.bat  starts the server
 - **Nova only answers simple commands:** Claude Code must be installed and signed in on the PC (`claude` in a terminal once).
 - **No voice on the phone:** tap anything in the app once first (browsers block sound until you do), and check *Speak replies* is ticked.
 - **Shortcut does nothing:** another app may own it; Settings shows "Not active". Pick another combination (e.g. `ctrl+alt+j`).
-- **"Hey Nova" misses you:** the page must be open (it can be in the background) and the mic allowed. Say the name clearly, then pause or keep talking.
+- **"Hey Nova" misses you (PC):** Settings shows what the listener is doing. Windows must allow desktop apps to use the microphone (Settings → Privacy → Microphone), and the right mic must be the Windows default. If she hears the wrong words, choose *Most accurate*.
+- **"Open <game>" says it can't find it:** she rescans the drives by herself, but you can say "rescan my apps", or tell her which drive it's on ("it's on my games drive"). Next time it's instant.
 - **Started twice:** don't run `start-tether.bat` (source) and the Tether app at the same time: they share port 8765, and the app would attach to the other copy.
 - **Phone app can't find the PC:** both on the same Wi-Fi? Windows network *Private*, and Tether allowed through the firewall? Type the PC's address (Settings shows it) under *Type the address instead*.
 - **PC app shows "Tether couldn't start":** the log is in `%LOCALAPPDATA%\Tether\server.log`; use the tray icon's *Restart Tether*.

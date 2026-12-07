@@ -261,7 +261,13 @@
           <select id="aLang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
         </label>
         <label class="field">Weather city <input id="aLoc" placeholder="Automatic" autocomplete="off"></label>
-        <label class="field">PC shortcut to summon her <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off"></label>
+        <label class="toggle"><span>Listen for “Hey <span class="nova-name">Nova</span>” on the PC, in the background (works with the window closed)</span><input type="checkbox" id="aWakePc"></label>
+        <label class="field">PC speech recognition
+          <select id="aListenModel"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option></select>
+        </label>
+        <label class="toggle"><span>Keep listening a few seconds when she asks you something</span><input type="checkbox" id="aFollow"></label>
+        <p class="hint" id="aListenHint"></p>
+        <label class="field">PC shortcut to talk to her <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off"></label>
         <p class="hint" id="aHotkeyHint"></p>
         <label class="field">Daily briefing by herself at <input type="time" id="aBrief"></label>
         <p class="hint">She tells you without being asked about:</p>

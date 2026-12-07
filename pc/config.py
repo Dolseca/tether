@@ -55,7 +55,7 @@ DEFAULTS = {
         "name": "Nova",
         "user_name": "",            # what Nova calls you in briefings
         "voice": "en-US-AvaMultilingualNeural",
-        "rate": "+4%",              # speaking speed, -50% .. +50%
+        "rate": "+12%",             # speaking speed, -50% .. +50%
         "pitch": "-2Hz",            # -20Hz .. +20Hz
         "model": "auto",            # auto (fast model, smarter one for hard questions), haiku, sonnet or opus
         "personality": "classic",   # classic, butler, bestie, sassy or minimal
@@ -65,7 +65,11 @@ DEFAULTS = {
         "location": "",             # city for weather; empty = guess from the PC's internet address
         "language": "en-US",        # speech recognition language
         "idle_minutes": 30,         # close the AI process after this long unused (new conversation)
-        "hotkey": "ctrl+alt+n",     # press anywhere on the PC to summon her (empty = off)
+        "hotkey": "ctrl+alt+n",     # press anywhere on the PC and she listens (empty = off)
+        # On-PC speech recognition (Whisper): "wake" = always listen for "Hey Nova" in the background,
+        # model = base (fast), small (accurate) or medium (most accurate), follow_up = keep listening
+        # for a few seconds after she asks you something.
+        "listen": {"wake": False, "model": "small", "follow_up": True, "native": True},
         "briefing_time": "",        # e.g. "08:00": she gives your briefing by herself at that time
         # Things she tells you about without being asked.
         "alerts": {"battery": True, "disk": True, "cpu": True, "downloads": True},
@@ -109,6 +113,11 @@ def load() -> dict:
         if cfg["assistant"].get("model") == "haiku":
             cfg["assistant"]["model"] = "auto"
         cfg["schema"] = 3
+        changed = True
+    if cfg.get("schema", 0) < 4:  # 3.2: she speaks a bit quicker unless you picked a speed yourself
+        if cfg["assistant"].get("rate") in ("+0%", "+4%"):
+            cfg["assistant"]["rate"] = "+12%"
+        cfg["schema"] = 4
         changed = True
     if changed:
         save(cfg)

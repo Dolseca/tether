@@ -146,7 +146,8 @@ namespace Tether
             if (!File.Exists(Py) || !File.Exists(Script)) throw new FileNotFoundException("Tether's files are missing. Reinstall it from Tether-PC.zip.");
             string log = Path.Combine(Program.LocalDir, "server.log");
             try { if (File.Exists(log) && new FileInfo(log).Length > 2000000) File.Delete(log); } catch (Exception) { }
-            var psi = new ProcessStartInfo(Py, "-X utf8 \"" + Script + "\"");
+            // -s: only the app's own packages, never ones from a Python installed on this PC
+            var psi = new ProcessStartInfo(Py, "-s -X utf8 \"" + Script + "\"");
             psi.WorkingDirectory = Path.GetDirectoryName(Script);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -157,6 +158,7 @@ namespace Tether
             psi.EnvironmentVariables["TETHER_APP_DIR"] = Program.AppDir;
             psi.EnvironmentVariables["TETHER_UPDATE_DIR"] = Program.UpdateDir;
             psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            psi.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             proc = new Process();
             proc.StartInfo = psi;

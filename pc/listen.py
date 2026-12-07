@@ -1,0 +1,554 @@
+"""Nova hears you on the PC, in the background: "Hey Nova, open rdr2".
+
+- Always-on wake word ("Hey Nova", or whatever she's called) without any window open.
+- Speech to text with Whisper on this PC (faster-whisper, int8 on the CPU): far more accurate than the
+  browser's recogniser, works offline, and is primed with the names of your apps and games.
+- The hotkey and the PC app's mic button use it too. After a reply that asks you something, she keeps
+  listening for a few seconds so you can just answer.
+
+The speech engine (~110 MB) isn't in the app download: it's fetched once from the GitHub release
+(Tether-Voice.zip) into the data folder the first time it's needed, and the Whisper models are fetched
+from Hugging Face the same way.
+"""
+import asyncio
+import collections
+import difflib
+import json
+import math
+import os
+import queue
+import re
+import site
+import struct
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import config
+
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+PACK_ID = "1"                       # bump when the voice pack's contents change
+PACK_DIR = config.DATA_DIR / "voice-pack"
+MODELS_DIR = config.DATA_DIR / "whisper"
+SOUNDS_DIR = config.DATA_DIR / "sounds"
+RATE = 16000
+CHUNK = 512                          # 32 ms, what the Silero VAD wants
+MODELS = {"base": "Fast", "small": "Accurate", "medium": "Most accurate (slower)"}
+
+np = None  # imported once the voice pack is ready
+
+
+# ------------------------------------------------------------------ the voice pack
+def _pack_site() -> Path:
+    return PACK_DIR / "site-packages"
+
+
+def pack_ready() -> bool:
+    try:
+        return json.loads((PACK_DIR / "pack.json").read_text("utf-8")).get("id") == PACK_ID and (_pack_site() / "faster_whisper").is_dir()
+    except Exception:
+        return False
+
+
+def _importable() -> bool:
+    try:
+        import faster_whisper  # noqa: F401
+        import sounddevice  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def activate_pack() -> bool:
+    """Puts the voice pack on sys.path. True if faster-whisper and sounddevice can be imported."""
+    global np
+    if _importable():
+        import numpy
+        np = numpy
+        return True
+    if pack_ready():
+        sp = str(_pack_site())
+        if sp not in sys.path:
+            site.addsitedir(sp)  # appended after the app's own packages, and runs .pth files
+        if hasattr(os, "add_dll_directory"):
+            for sub in ("ctranslate2", "av.libs", "numpy.libs", "_sounddevice_data/portaudio-binaries", "onnxruntime/capi"):
+                d = _pack_site() / sub
+                if d.is_dir():
+                    try:
+                        os.add_dll_directory(str(d))
+                    except OSError:
+                        pass
+        if _importable():
+            import numpy
+            np = numpy
+            return True
+    return False
+
+
+def download_pack(repo: str, progress) -> None:
+    """Fetches Tether-Voice.zip from the latest GitHub release and unpacks it into the data folder."""
+    url = f"https://github.com/{repo}/releases/latest/download/Tether-Voice.zip"
+    PACK_DIR.parent.mkdir(parents=True, exist_ok=True)
+    part = PACK_DIR.parent / "voice-pack.zip.part"
+    req = urllib.request.Request(url, headers={"User-Agent": "Tether"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if not r.geturl().startswith(("https://github.com/", "https://objects.githubusercontent.com/",
+                                      "https://release-assets.githubusercontent.com/")):
+            raise RuntimeError("unexpected download address")
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        with open(part, "wb") as f:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                if total:
+                    progress(done / total)
+    tmp = PACK_DIR.with_name("voice-pack.new")
+    if tmp.exists():
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    with zipfile.ZipFile(part) as z:
+        for n in z.namelist():  # no absolute paths or ../ tricks
+            if n.startswith(("/", "\\")) or ".." in Path(n).parts:
+                raise RuntimeError("bad voice pack")
+        z.extractall(tmp)
+    part.unlink(missing_ok=True)
+    if not (tmp / "site-packages" / "faster_whisper").is_dir():
+        raise RuntimeError("the voice pack is incomplete")
+    (tmp / "pack.json").write_text(json.dumps({"id": PACK_ID, "t": time.time()}), "utf-8")
+    if PACK_DIR.exists():
+        import shutil
+        old = PACK_DIR.with_name("voice-pack.old")
+        shutil.rmtree(old, ignore_errors=True)
+        try:
+            PACK_DIR.rename(old)
+            shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            shutil.rmtree(PACK_DIR, ignore_errors=True)
+    tmp.rename(PACK_DIR)
+
+
+# ------------------------------------------------------------------ sounds
+def _tone_wav(path: Path, notes) -> None:
+    rate, frames = 22050, bytearray()
+    for freq, ms in notes:
+        n = int(rate * ms / 1000)
+        for i in range(n):
+            env = min(1.0, i / (rate * 0.006), (n - i) / (rate * 0.03))
+            v = 0.32 * env * (math.sin(2 * math.pi * freq * i / rate) + 0.25 * math.sin(4 * math.pi * freq * i / rate))
+            frames += struct.pack("<h", int(max(-1, min(1, v)) * 32767))
+    hdr = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(frames), b"WAVE", b"fmt ", 16, 1, 1, rate, rate * 2, 2, 16,
+                      b"data", len(frames))
+    path.write_bytes(hdr + bytes(frames))
+
+
+def chime(kind: str = "wake") -> None:
+    try:
+        import winsound
+        SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
+        p = SOUNDS_DIR / f"{kind}-v1.wav"
+        if not p.exists():
+            _tone_wav(p, {"wake": [(740, 70), (988, 110)], "done": [(988, 60), (740, 90)],
+                          "error": [(330, 140)]}[kind])
+        winsound.PlaySound(str(p), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ voice activity (Silero, streaming)
+class VAD:
+    def __init__(self):
+        import onnxruntime
+        from faster_whisper.utils import get_assets_path
+        opts = onnxruntime.SessionOptions()
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
+        opts.log_severity_level = 4
+        self.sess = onnxruntime.InferenceSession(os.path.join(get_assets_path(), "silero_vad_v6.onnx"),
+                                                 providers=["CPUExecutionProvider"], sess_options=opts)
+        self.reset()
+
+    def reset(self):
+        self.h = np.zeros((1, 1, 128), dtype="float32")
+        self.c = np.zeros((1, 1, 128), dtype="float32")
+        self.ctx = np.zeros(64, dtype="float32")
+
+    def __call__(self, chunk) -> float:
+        x = np.concatenate([self.ctx, chunk])[None, :].astype("float32")
+        self.ctx = chunk[-64:]
+        out, self.h, self.c = self.sess.run(None, {"input": x, "h": self.h, "c": self.c})
+        return float(out.reshape(-1)[0])
+
+
+# ------------------------------------------------------------------ the listener
+class Listener:
+    """Runs in its own thread. `server` is the Tether object (cfg, loop, nova, broadcast)."""
+
+    def __init__(self, server):
+        self.T = server
+        self.state = "off"        # off | installing | loading | wake | listening | hearing | error
+        self.detail = ""
+        self.progress = 0.0
+        self.thread = None
+        self.stop_ev = threading.Event()
+        self.want_command = threading.Event()   # hotkey / mic button / follow-up
+        self.followup = False
+        self.audio = queue.Queue(maxsize=600)
+        self.models = {}
+        self.last_used = time.time()
+        self.vocab = ""
+        self.vocab_t = 0.0
+        self.heard = ""
+
+    # ---------------------------------------------------------- settings
+    def cfg(self) -> dict:
+        return self.T.cfg["assistant"].setdefault("listen", {})
+
+    def wake_on(self) -> bool:
+        return bool(self.cfg().get("wake"))
+
+    def public(self) -> dict:
+        c = self.cfg()
+        return {"state": self.state, "detail": self.detail, "progress": round(self.progress, 2),
+                "wake": bool(c.get("wake")), "model": c.get("model", "small"), "follow_up": c.get("follow_up", True),
+                "installed": pack_ready() or _importable(), "models": MODELS, "heard": self.heard}
+
+    def _set(self, state: str, detail: str = "", progress: float = None):
+        self.state, self.detail = state, detail
+        if progress is not None:
+            self.progress = progress
+        self._emit({"type": "listen", "listen": self.public()})
+
+    def _emit(self, msg: dict):
+        try:
+            asyncio.run_coroutine_threadsafe(self.T.broadcast(msg), self.T.loop)
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------- control (any thread)
+    def apply(self):
+        """Start or stop the background thread to match the settings."""
+        if self.wake_on():
+            self._ensure_thread()
+        elif self.thread and self.thread.is_alive() and not self.want_command.is_set():
+            self.stop_ev.set()
+
+    def listen_once(self) -> str:
+        """Hotkey / mic button: chime and take one command. Returns 'ok' or 'installing'."""
+        self.followup = False
+        self.want_command.set()
+        self._ensure_thread()
+        return "ok" if self.state in ("wake", "listening", "hearing", "loading", "off") else self.state
+
+    def _ensure_thread(self):
+        if self.thread and self.thread.is_alive():
+            self.stop_ev.clear()
+            return
+        self.stop_ev.clear()
+        self.thread = threading.Thread(target=self._run, name="nova-listen", daemon=True)
+        self.thread.start()
+
+    def install(self):
+        """Fetch and load the speech engine in the background (no listening yet)."""
+        self._ensure_thread()
+
+    def restart(self):
+        """Settings changed (model, language, wake word): reload and start again if needed."""
+        self.stop_ev.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+        self.models.clear()
+        self.stop_ev.clear()
+        if self.wake_on():
+            self._ensure_thread()
+        else:
+            self._set("off")
+
+    def stop(self):
+        self.stop_ev.set()
+
+    # ---------------------------------------------------------- setup
+    def _prepare(self) -> bool:
+        if not activate_pack():
+            self._set("installing", "Downloading the speech engine (about 110 MB, once)", 0.0)
+            last = [0.0]
+
+            def prog(p):
+                if p - last[0] >= 0.02:
+                    last[0] = p
+                    self._set("installing", "Downloading the speech engine (about 110 MB, once)", p)
+            download_pack(self.T.cfg["update"]["repo"], prog)
+            if not activate_pack():
+                raise RuntimeError("the speech engine didn't load after downloading")
+        self._load_models()
+        return True
+
+    def _model_names(self):
+        lang = (self.T.cfg["assistant"].get("language") or "en-US").split("-")[0].lower()
+        size = self.cfg().get("model", "small")
+        size = size if size in MODELS else "small"
+        en = lang == "en"
+        return (("base.en" if en else "base"), (f"{size}.en" if en else size), lang)
+
+    def _load_models(self):
+        from faster_whisper import WhisperModel
+        wake_name, cmd_name, _ = self._model_names()
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        threads = os.cpu_count() or 4
+        for role, name, th in (("wake", wake_name, 4), ("cmd", cmd_name, max(2, threads - 2))):
+            if self.models.get(role, (None,))[0] == name:
+                continue
+            other = self.models.get("wake" if role == "cmd" else "cmd")
+            if other and other[0] == name:
+                self.models[role] = other
+                continue
+            fresh = not any(MODELS_DIR.glob(f"models--Systran--faster-whisper-{name}"))
+            self._set("loading", f"Downloading the {name} speech model (once)" if fresh else f"Loading the {name} speech model")
+            m = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=th, download_root=str(MODELS_DIR))
+            self.models[role] = (name, m)
+        self.vad = VAD()
+
+    # ---------------------------------------------------------- the loop
+    def _run(self):
+        try:
+            self._prepare()
+        except Exception as e:
+            print(f"[listen] {e}")
+            self._set("error", f"Voice engine: {e}")
+            chime("error")
+            self.want_command.clear()
+            return
+        if not self.wake_on() and not self.want_command.is_set():
+            self._set("off", "Ready")
+            return
+        import sounddevice as sd
+
+        def on_audio(indata, frames, t, status):
+            try:
+                self.audio.put_nowait(indata[:, 0].copy())
+            except queue.Full:
+                pass
+        try:
+            stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=CHUNK, callback=on_audio)
+            stream.start()
+        except Exception as e:
+            self._set("error", f"No microphone ({e}). Check Windows Settings > Privacy > Microphone.")
+            chime("error")
+            self.want_command.clear()
+            return
+        print("[listen] microphone open")
+        try:
+            self._loop()
+        finally:
+            stream.stop()
+            stream.close()
+            while not self.audio.empty():
+                self.audio.get_nowait()
+            if self.state not in ("error",):
+                self._set("off")
+            print("[listen] microphone closed")
+
+    def _loop(self):
+        pre = collections.deque(maxlen=12)       # ~380 ms before speech starts
+        seg, in_speech, silent, voiced = [], False, 0, 0
+        mode = None
+        wait_until = 0.0
+        if self.wake_on():
+            self._set("wake")
+        while not self.stop_ev.is_set():
+            # a command was asked for (hotkey, mic button, follow-up)
+            if self.want_command.is_set() and mode != "command":
+                self.want_command.clear()
+                mode = "command"
+                seg, in_speech, silent, voiced = [], False, 0, 0
+                self.vad.reset()
+                if not self.followup:
+                    self._stop_nova_voice()
+                    chime("wake")
+                wait_until = time.time() + (6 if self.followup else 8)
+                self._set("listening", "Listening…")
+            if mode is None:
+                mode = "wake" if self.wake_on() else None
+                if mode is None:
+                    if time.time() - self.last_used > 2:
+                        return  # nothing to listen for: close the microphone
+            try:
+                chunk = self.audio.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if len(chunk) != CHUNK:
+                continue
+            p = self.vad(chunk)
+            if mode == "command" and not in_speech and time.time() > wait_until:
+                mode = None
+                self.followup = False
+                self.last_used = time.time()
+                self._set("wake" if self.wake_on() else "off")
+                continue
+            if not in_speech:
+                pre.append(chunk)
+                voiced = voiced + 1 if p > 0.5 else 0
+                if voiced >= 3:  # ~100 ms of voice
+                    in_speech, seg, silent = True, list(pre), 0
+                    if mode == "command":
+                        self._set("hearing", "Hearing you…")
+                continue
+            seg.append(chunk)
+            silent = silent + 1 if p < 0.35 else 0
+            end_after = 26 if mode == "command" else 16          # 0.8 s / 0.5 s of quiet ends it
+            limit = 30 * RATE / CHUNK if mode == "command" else 12 * RATE / CHUNK
+            if silent >= end_after or len(seg) >= limit:
+                audio = np.concatenate(seg)
+                in_speech, seg, voiced = False, [], 0
+                pre.clear()
+                self.vad.reset()
+                if mode == "command":
+                    mode = None
+                    self.last_used = time.time()
+                    self._command(audio)
+                    self._set("wake" if self.wake_on() else "off")
+                else:
+                    self._maybe_wake(audio)
+
+    # ---------------------------------------------------------- understanding
+    def _names(self) -> list:
+        n = (self.T.cfg["assistant"].get("name") or "Nova").lower()
+        extra = {"nova": ["nova", "nover", "novah", "noba", "novia", "noah va", "no va", "know va", "nava"]}.get(n, [])
+        return [n] + extra
+
+    def _find_wake(self, text: str):
+        """Index just after the wake word in `text`, or -1."""
+        low = re.sub(r"[^\w' ]", " ", text.lower())
+        words = low.split()
+        names = self._names()
+        main = names[0]
+        for i in range(min(len(words), 6)):
+            for span in (1, 2):
+                w = " ".join(words[i:i + span])
+                if not w:
+                    continue
+                if w in names or (span == 1 and len(w) >= 3 and difflib.SequenceMatcher(None, w, main).ratio() >= 0.8):
+                    # cut the original text after the same number of words
+                    toks = re.findall(r"\S+", text)
+                    return len(" ".join(toks[:i + span])) if i + span <= len(toks) else len(text)
+        return -1
+
+    def _transcribe(self, role: str, audio, prompt: str = "") -> str:
+        name, model = self.models[role]
+        _, _, lang = self._model_names()
+        segs, _info = model.transcribe(
+            audio, language=lang, beam_size=1 if role == "wake" else 5, best_of=1, temperature=0.0,
+            condition_on_previous_text=False, without_timestamps=True, vad_filter=False,
+            initial_prompt=prompt or None, no_speech_threshold=0.6, log_prob_threshold=-1.0)
+        text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.8).strip()
+        return re.sub(r"\s+", " ", text)
+
+    def _vocab(self) -> str:
+        if time.time() - self.vocab_t > 600:
+            try:
+                import apps
+                items = apps.all_apps()
+                games = [a["name"] for a in items if a["kind"] != "start"]
+                start = [a["name"] for a in items if a["kind"] == "start" and len(a["name"]) < 30]
+                names, total = [], 0
+                for n in games + start:
+                    n = re.sub(r"[™®©]", "", n)
+                    if total + len(n) > 520:
+                        break
+                    names.append(n)
+                    total += len(n) + 2
+                self.vocab = ", ".join(names)
+            except Exception:
+                self.vocab = ""
+            self.vocab_t = time.time()
+        nm = self.T.cfg["assistant"].get("name") or "Nova"
+        return f"{nm}, open Red Dead Redemption 2. {nm}, what's the weather? Apps and games: {self.vocab}."
+
+    HALLUCINATIONS = re.compile(r"^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|subtitles by .*|\[.*\]|\(.*\))$", re.I)
+
+    def _maybe_wake(self, audio):
+        if len(audio) < RATE * 0.35:
+            return
+        text = self._transcribe("wake", audio, f"Hey {self._names()[0].title()}.")
+        if not text or self.HALLUCINATIONS.match(text):
+            return
+        cut = self._find_wake(text)
+        if cut < 0:
+            return
+        rest = text[cut:].strip(" ,.!?")
+        print(f"[listen] wake: {text!r}")
+        self._stop_nova_voice()
+        if len(rest) >= 3:
+            chime("wake")
+            self._set("hearing", "Got it…")
+            full = self._transcribe("cmd", audio, self._vocab())  # same audio, the accurate model
+            c2 = self._find_wake(full)
+            command = (full[c2:] if c2 >= 0 else full).strip(" ,.!?") or rest
+            self._dispatch(command)
+        else:
+            self.followup = False
+            self.want_command.set()
+
+    def _command(self, audio):
+        if len(audio) < RATE * 0.3:
+            return
+        self._set("hearing", "Understanding…")
+        text = self._transcribe("cmd", audio, self._vocab())
+        if not text or self.HALLUCINATIONS.match(text):
+            if not self.followup:
+                self._set("listening", "I didn't catch that.")
+                chime("error")
+            self.followup = False
+            return
+        c = self._find_wake(text)
+        if 0 <= c and c < 12:  # "Nova, ..." said after the chime anyway
+            text = text[c:].strip(" ,.!?")
+            if not text:  # just her name: she's listening already
+                self.followup = False
+                self.want_command.set()
+                return
+        self._dispatch(text)
+
+    def _dispatch(self, text: str):
+        self.heard = text
+        self.followup = False
+        print(f"[listen] heard: {text!r}")
+        chime("done")
+        self._set("thinking", text)
+        nova = self.T.nova
+        fut = asyncio.run_coroutine_threadsafe(nova.handle(text, device="pc", origin="voice", speak_pc=True), self.T.loop)
+        threading.Thread(target=self._after, args=(fut,), daemon=True).start()
+
+    def _after(self, fut):
+        """When she asked a question back, listen for the answer without the wake word."""
+        try:
+            fut.result(timeout=240)
+        except Exception as e:
+            print(f"[listen] {e}")
+            return
+        nova = self.T.nova
+        last = next((m for m in reversed(nova.history) if m["role"] == "nova"), None)
+        if not last or not self.cfg().get("follow_up", True) or not last["text"].rstrip().endswith("?"):
+            return
+        time.sleep(0.4)
+        end = time.time() + 120
+        while (nova.pc_speaking or (nova.pc_queue and not nova.pc_queue.empty())) and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(0.25)
+        self.followup = True
+        chime("wake")
+        self.want_command.set()
+        self._ensure_thread()
+
+    def _stop_nova_voice(self):
+        try:
+            if self.T.nova.pc_speaking:
+                self.T.loop.call_soon_threadsafe(self.T.nova.stop_pc_speech)
+        except Exception:
+            pass

@@ -5,7 +5,7 @@
     python tools/release.py "Rewrite" --major                       (3.1.0 -> 4.0.0)
 
 It raises VERSION in pc/server.py, builds the phone app (dist/Tether.apk) and the Windows app
-(dist/Tether-PC.zip), commits everything, tags, pushes and creates the GitHub release with both files.
+(dist/Tether-PC.zip, plus the speech engine dist/Tether-Voice.zip), commits everything, tags, pushes and creates the GitHub release with both files.
 Every copy then updates itself: the PC app, the phone app, and copies running from source.
 Needs git, the GitHub CLI (gh) signed in, and the build tools build-android.ps1 / build-pc.ps1 use.
   --no-apps   publish without building the apps (source-only release)
@@ -60,6 +60,7 @@ def main():
                 SERVER.write_text(src, encoding="utf-8")   # put the old version back
                 sys.exit(f"{script} failed; nothing was published")
             assets.append(str(ROOT / out))
+        assets.append(str(ROOT / "dist/Tether-Voice.zip"))  # built by build-pc.ps1; the app fetches it from the latest release
     run("git", "add", "-A")
     if run("git", "status", "--porcelain", capture=True):
         run("git", "commit", "-q", "-m", f"Tether {new}", "-m", notes,

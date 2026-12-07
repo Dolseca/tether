@@ -1,0 +1,5 @@
+# The on-PC speech engine (listen.py). Not part of the app download: build-pc.ps1 packs it as
+# Tether-Voice.zip, and the app fetches it once, the first time it's needed.
+faster-whisper>=1.1,<2
+av>=11,<15
+sounddevice>=0.4

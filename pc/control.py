@@ -226,59 +226,25 @@ def set_volume(level: int) -> int:
 
 
 # ------------------------------------------------------------------- apps
-_apps_cache = {"t": 0.0, "apps": []}
-
-
-def installed_apps(max_age: float = 600) -> list:
-    """Every app in the Start menu, including Store apps: [{"name", "id"}]."""
-    if time.time() - _apps_cache["t"] < max_age and _apps_cache["apps"]:
-        return _apps_cache["apps"]
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
-            capture_output=True, timeout=30, creationflags=NO_WINDOW)
-        import json
-        data = json.loads(out.stdout.decode("utf-8", "replace") or "[]")
-        if isinstance(data, dict):
-            data = [data]
-        apps = [{"name": a["Name"], "id": a["AppID"]} for a in data if a.get("Name") and a.get("AppID")]
-        _apps_cache.update(t=time.time(), apps=apps)
-    except Exception as e:
-        print(f"[apps] {e}")
-    return _apps_cache["apps"]
+# The index of every app and game (Start menu, Steam, Epic, game folders on every drive) lives in apps.py.
+def installed_apps(max_age: float = 0) -> list:
+    import apps
+    return apps.all_apps()
 
 
 def _norm(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum() or ch == " ").strip()
 
 
-def find_app(name: str):
-    """Best Start-menu match for a spoken app name, or None."""
-    import difflib
-    aliases = {"vs code": "visual studio code", "vscode": "visual studio code", "code": "visual studio code",
-               "explorer": "file explorer", "files": "file explorer", "terminal": "terminal", "cmd": "command prompt",
-               "word": "word", "excel": "excel", "browser": "google chrome", "studio": "roblox studio"}
-    q = _norm(aliases.get(_norm(name), name))
-    if not q:
-        return None
-    best, score = None, 0.0
-    for a in installed_apps():
-        n = _norm(a["name"])
-        if n == q:
-            return a
-        s = difflib.SequenceMatcher(None, q, n).ratio()
-        if n.startswith(q) or q in n.split():
-            s = max(s, 0.9 - 0.01 * max(0, len(n) - len(q)) / 4)
-        elif q in n:
-            s = max(s, 0.75)
-        if s > score:
-            best, score = a, s
-    return best if score >= 0.62 else None
+def find_app(name: str, drive: str = ""):
+    """Best match for a spoken app or game name ("spotify", "rdr2", "red dead 2"), or None."""
+    import apps
+    return apps.find_or_rescan(name, drive)
 
 
 def launch_app(app: dict) -> None:
-    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app['id']}"])
+    import apps
+    apps.launch(app)
 
 
 def close_app(name: str) -> list:
@@ -398,13 +364,12 @@ def find_files(query: str, roots: list, limit: int = 15, budget: float = 4.0) ->
     return found[:limit]
 
 
-def open_file(path: str, roots: list) -> None:
-    """Opens a document/photo/video/folder with its default app. Programs and scripts are refused."""
-    real = os.path.realpath(path)
-    if not any(os.path.commonpath([real, os.path.realpath(r)]) == os.path.realpath(r) for r in roots):
-        raise ValueError("I can only open things in your personal folders and Claude projects")
+def open_file(path: str, roots: list = ()) -> None:
+    """Opens a document/photo/video/folder with its default app (any drive). Programs go through
+    apps.launch_path; scripts are refused."""
+    real = os.path.realpath(path.strip().strip('"'))
     if os.path.isfile(real) and os.path.splitext(real)[1].lower() in BLOCKED_EXT:
-        raise ValueError("I don't open programs or scripts")
+        raise ValueError("open_file doesn't start programs or scripts: use launch_program for .exe/.lnk files; scripts are never run")
     if not os.path.exists(real):
         raise ValueError("that file doesn't exist")
     os.startfile(real)

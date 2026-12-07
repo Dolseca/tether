@@ -207,7 +207,7 @@ async def main():
             txt, err = await tool("open_file", {"path": str(proj / "evil.bat")})
             check("tool: refuses to open scripts", err and "programs" in txt, txt)
             txt, err = await tool("open_file", {"path": "C:/Windows/notepad.exe"})
-            check("tool: refuses files outside your folders", err, txt)
+            check("tool: open_file refuses programs (launch_program starts them)", err, txt)
             txt, _ = await tool("get_active_window", {})
             check("tool: active window", '"app"' in txt, txt)
             txt, _ = await tool("list_add", {"list": "to do", "items": ["ship v3"]})

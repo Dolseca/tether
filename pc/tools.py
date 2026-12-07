@@ -3,11 +3,13 @@ import asyncio
 import base64
 import difflib
 import json
+import os
 import secrets
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import apps
 import assistant as A
 import control
 
@@ -27,12 +29,15 @@ def tool_specs() -> list:
         {"name": "screenshot", "description": "See what's on the PC screen right now.", "inputSchema": S()},
         {"name": "set_volume", "description": "Set the PC volume to a level 0-100.", "inputSchema": S({"level": i("0-100")}, ["level"])},
         {"name": "media", "description": "Media keys for whatever is playing (Spotify, YouTube, ...).", "inputSchema": S({"action": {"type": "string", "enum": ["play_pause", "next", "previous", "stop", "mute"]}}, ["action"])},
-        {"name": "open_app", "description": "Open an installed app by name (Start menu search).", "inputSchema": S({"name": s("App name, e.g. 'Spotify', 'Roblox Studio'")}, ["name"])},
-        {"name": "list_apps", "description": "List installed apps whose names contain a word.", "inputSchema": S({"query": s("Word to filter by, or empty for all")})},
+        {"name": "open_app", "description": "Open any app or game by name: Start menu apps, Steam and Epic games, and games/programs in folders on every drive (cracked, portable or copied games too). Understands nicknames and initials like 'rdr2', 'gta 5', 'ets2'. If it isn't found, use search_drives next.", "inputSchema": S({"name": s("App or game name or nickname, e.g. 'Spotify', 'rdr2'"), "drive": s("Optional: only look on this drive, by letter or label, e.g. 'E' or 'crack games'")}, ["name"])},
+        {"name": "list_apps", "description": "List the apps and games Nova knows (Start menu, Steam, Epic, game folders on all drives) whose names contain a word. kind tells where each comes from.", "inputSchema": S({"query": s("Word to filter by, or empty for all"), "rescan": {"type": "boolean", "description": "Rescan every drive first (after installing something new)"}})},
+        {"name": "list_drives", "description": "The PC's drives with their letters, names (labels like 'CRACK GAMES'), size and free space. Use it when the user names a drive.", "inputSchema": S()},
+        {"name": "search_drives", "description": "Search whole drives (or one folder) for folders, programs or files by name. Finds games and programs anywhere, also by initials ('rdr2'). For a game folder it also returns game_exe, the program that starts it. Takes 1-15 seconds.", "inputSchema": S({"query": s("Words in the name, e.g. 'red dead' or 'rdr2'"), "drive": s("Optional: drive letter or label ('E', 'crack games') or a folder path; empty = every drive"), "kind": {"type": "string", "enum": ["any", "folder", "program"], "description": "default any"}}, ["query"])},
+        {"name": "launch_program", "description": "Start a program (.exe) or shortcut (.lnk/.url) by its full path, e.g. a game_exe from search_drives, from its own folder. Give the app's name so next time open_app finds it instantly. Scripts are refused.", "inputSchema": S({"path": s("Full path to the .exe/.lnk/.url"), "name": s("What the user calls it, e.g. 'Red Dead Redemption 2'")}, ["path"])},
         {"name": "close_app", "description": "Close (end) a running app by name. Ask the user first.", "inputSchema": S({"name": s("App/process name, e.g. 'spotify'")}, ["name"])},
         {"name": "open_website", "description": "Open a web page in the PC's browser.", "inputSchema": S({"url": s("Full http(s) URL")}, ["url"])},
-        {"name": "find_files", "description": "Find files on the PC by name (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive and Claude projects). Newest first.", "inputSchema": S({"query": s("Words in the file name, e.g. 'invoice march' or '.blend'")}, ["query"])},
-        {"name": "open_file", "description": "Open a file or folder (a path from find_files) with its default app. Programs and scripts are refused.", "inputSchema": S({"path": s("Full path")}, ["path"])},
+        {"name": "find_files", "description": "Find the user's own files by name (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive and Claude projects). Newest first. For other drives, games or programs use search_drives.", "inputSchema": S({"query": s("Words in the file name, e.g. 'invoice march' or '.blend'")}, ["query"])},
+        {"name": "open_file", "description": "Open a file or folder anywhere (a path from find_files or search_drives) with its default app; folders open in File Explorer. For programs use launch_program.", "inputSchema": S({"path": s("Full path")}, ["path"])},
         {"name": "type_text", "description": "Type text into the focused window on the PC.", "inputSchema": S({"text": s("Text to type"), "press_enter": {"type": "boolean"}}, ["text"])},
         {"name": "press_keys", "description": "Press a key or shortcut, e.g. 'ctrl+s', 'alt+tab', 'win+d', 'f5', 'enter'.", "inputSchema": S({"combo": s("Key combo")}, ["combo"])},
         {"name": "get_clipboard", "description": "Read the PC clipboard (text).", "inputSchema": S()},
@@ -85,15 +90,41 @@ async def call_tool(ctx, name: str, a: dict) -> tuple:
             control.press(key)
             return _txt("ok"), False
         if name == "open_app":
-            app = await asyncio.to_thread(control.find_app, a["name"])
+            app = await asyncio.to_thread(control.find_app, a["name"], a.get("drive") or "")
             if not app:
-                return _txt(f"No installed app matches '{a['name']}'. Try list_apps."), True
-            control.launch_app(app)
-            return _txt(f"Opened {app['name']}"), False
+                near = await asyncio.to_thread(apps.find, a["name"], a.get("drive") or "", 5)
+                near = [x["name"] for sc, x in near if sc >= 0.45]
+                return _txt(f"Nothing in the app and game index matches '{a['name']}'"
+                            + (f" (closest: {', '.join(near)})" if near else "")
+                            + ". Next: search_drives for it (every drive, or the drive the user named), then launch_program."), True
+            await asyncio.to_thread(control.launch_app, app)
+            where = {"steam": " through Steam", "epic": " through Epic"}.get(app["kind"], "")
+            return _txt(f"Started {app['name']}{where}" + (f" ({app['exe']})" if app.get("exe") and app["kind"] in ("exe", "learned") else "")), False
         if name == "list_apps":
+            if a.get("rescan"):
+                await asyncio.to_thread(apps.rebuild)
             q = (a.get("query") or "").lower()
-            names = [x["name"] for x in await asyncio.to_thread(control.installed_apps) if q in x["name"].lower()]
-            return _txt(names[:150]), False
+            found = [f"{x['name']} [{x['kind']}]" for x in await asyncio.to_thread(apps.all_apps)
+                     if q in x["name"].lower() or q in apps.norm(x["name"])]
+            return _txt(found[:200] or "None match."), False
+        if name == "list_drives":
+            return _txt(await asyncio.to_thread(apps.drives)), False
+        if name == "search_drives":
+            where = (a.get("drive") or "").strip()
+            root = ""
+            if where:
+                root = where if (len(where) > 3 and os.path.isdir(where)) else await asyncio.to_thread(apps.drive_root, where)
+                if not root:
+                    return _txt(f"No drive or folder called '{where}'. Drives: " + json.dumps(await asyncio.to_thread(apps.drives))), True
+            res = await asyncio.to_thread(apps.search, a["query"], root, a.get("kind") or "any")
+            if not res["results"]:
+                res["hint"] = "Nothing found. Try fewer or different words (the folder may use the full title or initials), or another drive."
+            return _txt(res), False
+        if name == "launch_program":
+            path = await asyncio.to_thread(apps.launch_path, a["path"])
+            if path.lower().endswith(".exe"):
+                await asyncio.to_thread(apps.learn, path, a.get("name") or "")
+            return _txt(f"Started {path}"), False
         if name == "close_app":
             ended = await asyncio.to_thread(control.close_app, a["name"])
             return _txt(f"Ended: {', '.join(ended)}" if ended else "Nothing matching was running."), not ended

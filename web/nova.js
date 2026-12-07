@@ -5,7 +5,7 @@
 const NOVA_ORIGIN = Math.random().toString(36).slice(2, 10);
 const NOVA_DEVICE = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? "pc" : "phone";
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const PC_APP = QS.get("app") === "pc";   // inside Tether.exe: WebView2 has no speech recogniser, the Nova pop-up (Edge) listens
+const PC_APP = QS.get("app") === "pc";   // inside Tether.exe: WebView2 has no speech recogniser, the PC's own (Whisper) listens
 const canListen = !!(SR && (window.isSecureContext || window.TetherAndroid)) && !PC_APP;
 const SERVER_VOICE = MINI;     // the mini window speaks through the PC speakers (no autoplay limits)
 
@@ -20,6 +20,7 @@ let audioEl = null, audioCtx = null, analyser = null, fxWet = null, freq = null;
 let orbRunning = false;
 let wake = null, wakeWanted = false, pendingListen = false;
 let routinesDraft = null;
+let pcHearing = false;         // the PC's own listener (Hey Nova / hotkey) is hearing us
 
 const nset = () => (state && state.nova && state.nova.settings) || {};
 const novaName = () => nset().name || "Nova";
@@ -126,7 +127,13 @@ function renderNovaSettings() {
   $("#aHotkey").value = a.hotkey || "";
   const hk = state.nova.hotkey || {};
   $("#aHotkeyHint").textContent = hk.error ? `Not active: ${hk.error}. Try another combination.`
-    : hk.ok ? `Press ${hk.combo.toUpperCase()} anywhere on the PC: a small ${novaName()} window pops up and listens.` : "Off.";
+    : hk.ok ? `Press ${hk.combo.toUpperCase()} anywhere on the PC: a chime, then just talk. No window needed.` : "Off.";
+  const ls = a.listen || {};
+  $("#aWakePc").checked = !!ls.wake;
+  $("#aListenModel").value = ls.model || "small";
+  $("#aFollow").checked = ls.follow_up !== false;
+  $$(".nova-name").forEach(n => { n.textContent = novaName(); });
+  renderListenHint();
   $("#aBrief").value = a.briefing_time || "";
   const al = a.alerts || {};
   $("#alBattery").checked = al.battery !== false; $("#alDisk").checked = al.disk !== false;
@@ -140,6 +147,19 @@ function renderNovaSettings() {
   $("#wakeWord").checked = store.get("wake", false);
   wakeWanted = canListen && NOVA_DEVICE === "pc" && !MINI && store.get("wake", false);
   if (wakeWanted && novaState === "idle" && !wake) startWake();
+}
+
+function renderListenHint() {
+  const l = state.nova.listen || {}, ls = nset().listen || {};
+  let t;
+  if (l.state === "installing") t = `Downloading the speech engine… ${Math.round((l.progress || 0) * 100)}% (once)`;
+  else if (l.state === "loading") t = (l.detail || "Loading the speech model") + "…";
+  else if (l.state === "error") t = l.detail || "The speech engine stopped.";
+  else if (l.state === "wake") t = `On: say “Hey ${novaName()}, …” any time, even with this window closed.`;
+  else if (["listening", "hearing", "thinking"].includes(l.state)) t = l.detail || "Listening…";
+  else t = (ls.wake ? "Starting…" : "Off. The shortcut and the PC app's mic button still use it.")
+    + (l.installed ? "" : " The first use downloads the speech engine (about 110 MB) and a speech model (about 250 MB).");
+  $("#aListenHint").textContent = t;
 }
 
 /* ------------------------------------------------------------ routines editor (Settings) */
@@ -177,7 +197,36 @@ $("#routineSave").addEventListener("click", () => { saveRoutines(); });
 function novaOnMessage(m) {
   if (!state || !state.nova) return;
   const mine = m.origin === NOVA_ORIGIN;
+  if (m.origin === "voice" && !MINI) {   // heard by the PC's own listener: show it here, the PC speakers talk
+    switch (m.type) {
+      case "nova_chunk": setCaption(m.text); break;
+      case "nova_step": $("#novaSteps").textContent = m.label; break;
+      case "nova_state":
+        if (m.state === "thinking") { setState("thinking"); $("#novaSteps").textContent = m.deep ? "Thinking it through" : "Thinking"; }
+        else $("#novaSteps").textContent = "";
+        break;
+      case "nova_audio": setState(m.state === "speaking" ? "speaking" : "idle"); break;
+      case "nova_msg":
+        addMsg(m.msg); renderHudSide();
+        if (m.msg.role === "nova") { setCaption(m.msg.text); $("#novaSteps").textContent = ""; if (novaState === "thinking") setState("idle"); }
+        else setCaption("“" + m.msg.text + "”");
+        break;
+    }
+    return;
+  }
   switch (m.type) {
+    case "listen":
+      state.nova.listen = m.listen;
+      renderListenHint();
+      if (MINI) break;
+      if (["listening", "hearing"].includes(m.listen.state)) {
+        pcHearing = true; setState("listening"); setCaption(m.listen.detail || "Listening…");
+      } else if (pcHearing) {
+        pcHearing = false;
+        if (m.listen.state === "thinking") setCaption("“" + m.listen.detail + "”");
+        else if (novaState === "listening") setState("idle");
+      }
+      break;
     case "nova_msg":
       addMsg(m.msg);
       if (m.msg.role === "nova" && mine) {
@@ -275,7 +324,10 @@ function toggleListen() {
   unlockAudio();
   if (speaking || serverSpeaking) stopSpeaking();
   if (novaState === "listening") { recog && recog.stop(); return; }
-  if (PC_APP) { post("/api/summon").catch(() => {}); return; }
+  if (PC_APP) {
+    post("/api/listen").then(r => { if (r && r.native === false) post("/api/summon").catch(() => {}); }).catch(() => {});
+    return;
+  }
   if (!canListen) { $("#novaInput").focus(); toast("Use your keyboard's mic to talk (voice input needs HTTPS — see Settings)."); return; }
   startListening();
 }
@@ -469,6 +521,7 @@ $("#aSave").addEventListener("click", () => {
     rate: signed($("#aRate").value, "%"), pitch: signed($("#aPitch").value, "Hz"), model: $("#aModel").value,
     personality: $("#aPers").value, speak_on_pc: $("#aPc").checked, announce: $("#aAnnounce").checked, web: $("#aWeb").checked,
     hotkey: $("#aHotkey").value, briefing_time: $("#aBrief").value,
+    listen_wake: $("#aWakePc").checked, listen_model: $("#aListenModel").value, listen_follow_up: $("#aFollow").checked,
     alerts: { battery: $("#alBattery").checked, disk: $("#alDisk").checked, cpu: $("#alCpu").checked, downloads: $("#alDownloads").checked },
   };
   if (v !== "device") body.voice = v;

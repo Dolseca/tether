@@ -68,6 +68,11 @@ WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, 
          "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "sixty": 60, "half an": 0.5}
 NUM = r"(\d+(?:\.\d+)?|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty five|forty|sixty|half an)"
 UNIT = r"(second|sec|minute|min|hour|hr)s?"
+# anything that needs the PC tools in more than one step goes to the smarter brain
+ACTION = re.compile(r"\b(open|launch|start|run|play|find|search|look for|where(?:'s| is)|locate|install|uninstall|"
+                    r"close|kill|move|copy|delete|rename|download|drive|folder|file|game|screen|type|click|send|"
+                    r"set ?up|fix|change|make|create|organi[sz]e|clean|check|can you|could you|why)\b")
+DEEP = re.compile(r"\b(think (?:really )?hard|in depth|deep dive|detailed (?:plan|analysis)|research (?:this|it) properly|ultrathink)\b")
 COMPLEX = re.compile(r"\b(explain|why|how (?:does|do|can|would|should|could)|plan|write|draft|compare|analy[sz]e|summari[sz]e|"
                      r"debug|essay|email|story|poem|step by step|pros and cons|recommend|think (?:hard|harder|carefully)|"
                      r"research|teach me|difference between|help me (?:with|understand|decide))\b")
@@ -239,11 +244,14 @@ PERSONA = """You are {name}, a voice-first personal AI assistant that lives on t
 How you talk (your replies are read aloud by a text-to-speech voice, sentence by sentence as you write them):
 - Usually 1 to 3 short sentences. Natural spoken language (the user's language if they use another). No markdown, lists, emojis, code blocks or read-out URLs.
 - Lead with the answer or the result. Skip filler like "Certainly!" or "As an AI".
-- Before a slow step (screenshot, web search, file search), you may say a very short line first, like "Let me look." It is spoken right away.
+- Before a slow step (screenshot, web search, drive search), say a very short line first, like "Let me look." It is spoken right away.
 - If you need to give a link, long text or code, send it with send_to_phone and say you've sent it.
 
 How you act:
-- Use your tools to actually do things on the PC; never claim an action you didn't take. If a tool fails, say so briefly.
+- Use your tools to actually do things on the PC; never claim an action you didn't take.
+- Be resourceful, like a real assistant: never say you can't find something or can't do something until you have actually tried. If one way fails, try the next one (2 or 3 attempts) before reporting back, and then say exactly what you tried and ask one specific question.
+- Opening apps and games: open_app first (it knows the Start menu, Steam, Epic and game folders on every drive, and nicknames like "rdr2"). If it isn't found: search_drives (every drive, or the drive the user named: they may call a drive by its label, e.g. "crack games"; list_drives shows the labels), then launch_program with the game_exe or .exe you found, giving the name the user used. You CAN search every drive and start programs anywhere.
+- Finding files: find_files for the user's own folders; search_drives for anything on other drives. open_file opens files and folders anywhere.
 - Ask before anything destructive or hard to undo (shutting down, restarting, closing apps, typing into the focused window, starting a Claude Code task), unless the user clearly asked for exactly that.
 - For questions about the screen, take a screenshot first. For news, prices or facts that change, search the web.
 - Every user message starts with [time | device | PC foreground window]. Use it for reminders ("in 10 minutes", "at 6 pm") and to understand "this", "here" or "what I'm doing".
@@ -303,6 +311,18 @@ class Brain:
     async def _drain_stderr(self, proc):
         async for line in proc.stderr:
             self.stderr_tail = (self.stderr_tail + line.decode("utf-8", "replace"))[-2000:]
+
+    async def warm(self):
+        """Start the process now so the next question doesn't wait for Claude Code to boot."""
+        if self.lock.locked() or self.running() or not shutil.which("claude"):
+            return
+        async with self.lock:
+            if not self.running():
+                try:
+                    await self._start()
+                except Exception as e:
+                    print(f"[nova] warm-up of {self.model}: {e}")
+            self.last_used = time.time()
 
     async def stop(self):
         if self.running():
@@ -377,7 +397,10 @@ def tool_label(name: str, args: dict) -> str:
         "list_get": "Checking your lists", "list_remove": "Updating your list", "run_routine": "Running " + str(args.get("name", "a routine")),
         "save_routine": "Saving routine " + str(args.get("name", "")), "find_my_phone": "Ringing your phone",
         "send_screenshot_to_phone": "Sending a screenshot", "clipboard_history": "Checking clipboard history",
-        "get_active_window": "Checking what's open",
+        "get_active_window": "Checking what's open", "list_drives": "Checking your drives",
+        "search_drives": "Searching " + (str(args.get("drive")) + " for " if args.get("drive") else "the drives for ") + str(args.get("query", "")),
+        "launch_program": "Starting " + (str(args.get("name") or "") or os.path.basename(str(args.get("path", "the program")))),
+        "list_apps": "Checking your apps and games",
     }
     return labels.get(n, n.replace("_", " ").capitalize())
 
@@ -434,12 +457,25 @@ class Nova:
         m = self.ctx.cfg["assistant"].get("model", "auto")
         if m in ("haiku", "sonnet", "opus"):
             return m
-        return "sonnet" if len(text) > 180 or COMPLEX.search(text.lower()) else "haiku"
+        t = text.lower()
+        if len(text) > 400 or DEEP.search(t):
+            return "opus"
+        if len(text) > 120 or COMPLEX.search(t) or ACTION.search(t) or len(t.split()) > 14:
+            return "sonnet"
+        return "haiku"
 
     def brain(self, model: str) -> Brain:
         if model not in self.brains:
             self.brains[model] = Brain(self.ctx, model)
         return self.brains[model]
+
+    def warm_models(self) -> list:
+        m = self.ctx.cfg["assistant"].get("model", "auto")
+        return [m] if m in ("haiku", "sonnet", "opus") else ["sonnet", "haiku"]
+
+    async def prewarm(self):
+        for m in self.warm_models():
+            await self.brain(m).warm()
 
     async def stop_brains(self):
         for b in self.brains.values():
@@ -742,23 +778,31 @@ class Nova:
                 return f"Updating to version {up.latest['version']} now. I'll be back in a few seconds."
             return f"Version {up.latest['version']} is out. Say \"update yourself\" and I'll install it."
 
-        # ---- open things
-        if m := re.fullmatch(r"(?:open|launch|start|run) (?:up )?(?:the )?(.+?)(?: app| website| site)?", t):
-            target = m[1].strip()
-            if target in SITES:
+        # ---- open things ("open rdr2", "launch red dead 2 from the crack games drive", "play sifu")
+        if m := re.fullmatch(r"(?:open|launch|start|run|load|fire up|boot up|play) (?:up )?(?:the )?(?:game |app )?(.+?)(?: app| website| site| game)?", t):
+            verb_play = t.startswith("play ")
+            target, drive = m[1].strip(), ""
+            if d := re.search(r"\s+(?:from|on|in) (?:the |my )?(?:drive )?([\w ]+?)(?: drive| disk| partition)?$", target):
+                if "drive" in t or "disk" in t or len(d[1]) == 1:
+                    target, drive = target[:d.start()].strip(), d[1]
+            if not verb_play and target in SITES:
                 control.open_url(SITES[target])
                 await on_step(f"Opening {target}")
                 return f"Opening {target}."
-            if re.fullmatch(r"[\w.-]+\.(?:com|org|net|io|ai|dev|gg|tv|co|me|app)(?:/\S*)?", target):
+            if not verb_play and re.fullmatch(r"[\w.-]+\.(?:com|org|net|io|ai|dev|gg|tv|co|me|app)(?:/\S*)?", target):
                 control.open_url("https://" + target)
                 await on_step(f"Opening {target}")
                 return f"Opening {target}."
-            app = await asyncio.to_thread(control.find_app, target)
-            if app:
-                control.launch_app(app)
+            import apps
+            app = await asyncio.to_thread(control.find_app, target, drive)
+            if app and (not verb_play or app["kind"] in ("steam", "epic", "exe", "learned") or apps.score(apps._query(target), app) >= 0.95):
+                await asyncio.to_thread(control.launch_app, app)
                 await on_step(f"Opening {app['name']}")
-                return f"Opening {app['name']}."
-            return None  # the AI can try harder
+                game = app["kind"] in ("steam", "epic", "exe", "learned")
+                return f"Starting {app['name']}{'. Have fun' if game else ''}."
+            if verb_play:
+                return None  # "play some jazz" etc.: the AI decides
+            return None  # the AI searches the drives next
         if m := re.fullmatch(r"(?:google|search google for|look up on google) (?:for )?(.+)", t):
             control.open_url("https://www.google.com/search?q=" + quote(m[1]))
             return f"Searching for {m[1]}."
@@ -769,6 +813,7 @@ class Nova:
                 return f"Here's {q} on YouTube."
         if re.fullmatch(r"(?:new conversation|start over|forget (?:this|our) conversation|reset)", t):
             await self.stop_brains()
+            asyncio.create_task(self.prewarm())
             self.history.clear()
             self.ctx.save_state()
             await self.ctx.broadcast({"type": "nova_history", "history": []})
@@ -994,9 +1039,14 @@ class Nova:
                 if tick % 5 == 0:
                     await self._check_alerts()
                     await self._check_auto_briefing()
+                if tick % 900 == 0:  # every 30 minutes: rescan apps and games if the index is 6 hours old
+                    import apps
+                    apps.refresh_in_background()
             except Exception as e:
                 print(f"[nova] {e}")
             idle = float(self.ctx.cfg["assistant"].get("idle_minutes", 30)) * 60
-            for b in self.brains.values():
+            for b in list(self.brains.values()):
                 if b.running() and not b.lock.locked() and time.time() - b.last_used > idle:
-                    await b.stop()
+                    await b.stop()  # a fresh conversation next time...
+                    if b.model in self.warm_models():
+                        asyncio.create_task(b.warm())  # ...that's already booted

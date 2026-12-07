@@ -24,17 +24,24 @@ import qrcode
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+import apps
 import assistant
 import clipboard_win as clip
 import config
 import control
+import listen
 import mcp
 import push
 import updater
 import voice
 from claude_bridge import ClaudeBridge
 
-VERSION = "3.1.2"
+
+def warm_apps():
+    apps.all_apps()
+    apps.refresh_in_background()
+
+VERSION = "3.2.0"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"
@@ -79,6 +86,7 @@ class Tether:
         self.nova = assistant.Nova(self)
         self.hotkey = {"combo": "", "ok": False, "error": ""}
         self.updater = updater.Updater(self, VERSION)
+        self.listener = listen.Listener(self)
         self.loop = None
         self._load_state()
 
@@ -153,6 +161,7 @@ class Tether:
                 "lists": assistant.load_lists(), "routines": assistant.load_routines(),
                 "personalities": [{"id": k, "label": v[0]} for k, v in assistant.PERSONALITIES.items()],
                 "hotkey": {k: self.hotkey[k] for k in ("combo", "ok", "error")},
+                "listen": self.listener.public(),
             },
         }
 
@@ -180,8 +189,16 @@ class Tether:
         control.stop_hotkey(self.hotkey)
 
     def summon(self):
-        """Runs on the hotkey thread."""
+        """Runs on the hotkey thread. With the speech engine installed she just listens (a chime, no window);
+        otherwise the engine is fetched in the background and the small Nova window listens this time."""
         name = self.cfg["assistant"]["name"]
+        if self.cfg["assistant"].get("listen", {}).get("native", True):
+            if listen.pack_ready() or listen._importable():
+                self.listener.listen_once()
+                return
+            if self.listener.state not in ("installing", "loading"):
+                control.toast(name, "Setting up on-PC speech recognition (one time, a minute or two). Using the pop-up for now.")
+                self.listener.install()
         if control.focus_window(f"{name} · Tether"):
             asyncio.run_coroutine_threadsafe(self.broadcast({"type": "summon"}), self.loop)
         else:
@@ -580,10 +597,21 @@ async def api_quit(request):
     async def bye():
         await asyncio.sleep(0.2)
         T.stop_hotkey()
+        T.listener.stop()
         await T.nova.stop_brains()
         os._exit(0)
     asyncio.create_task(bye())
     return ok()
+
+
+async def api_listen(request):
+    """The PC app's mic button: listen once with the on-PC speech engine."""
+    if listen.pack_ready() or listen._importable():
+        T.listener.listen_once()
+        return ok(native=True)
+    if T.listener.state not in ("installing", "loading"):
+        T.listener.install()
+    return ok(native=False, listen=T.listener.public())
 
 
 async def api_summon(request):
@@ -771,9 +799,24 @@ async def api_nova_settings(request):
         if k in d:
             restart |= k == "web" and bool(d[k]) != a[k]
             a[k] = bool(d[k])
+    lc = a.setdefault("listen", {})
+    listen_changed = False
+    if "listen_wake" in d:
+        listen_changed |= bool(d["listen_wake"]) != bool(lc.get("wake"))
+        lc["wake"] = bool(d["listen_wake"])
+    if d.get("listen_model") in listen.MODELS:
+        listen_changed |= d["listen_model"] != lc.get("model", "small")
+        lc["model"] = d["listen_model"]
+    if "listen_follow_up" in d:
+        lc["follow_up"] = bool(d["listen_follow_up"])
+    if "language" in d:
+        listen_changed = True
     config.save(T.cfg)
+    if listen_changed:
+        await asyncio.to_thread(T.listener.restart)
     if restart:
         await T.nova.stop_brains()
+        asyncio.create_task(T.nova.prewarm())
     if hotkey_changed:
         await asyncio.to_thread(T.start_hotkey)
         if T.hotkey["error"]:
@@ -805,6 +848,7 @@ async def api_update_settings(request):
 
 async def api_nova_reset(request):
     await T.nova.stop_brains()
+    asyncio.create_task(T.nova.prewarm())
     T.nova.history.clear()
     T.save_state()
     await T.broadcast({"type": "nova_history", "history": []})
@@ -827,6 +871,7 @@ async def api_memory_delete(request):
         facts.pop(i)
         assistant.save_memory(facts)
         await T.nova.stop_brains()  # reload memory into a fresh conversation
+        asyncio.create_task(T.nova.prewarm())
     await T.broadcast({"type": "memory", "memory": facts})
     return ok()
 
@@ -901,6 +946,7 @@ def build_app() -> web.Application:
     r.add_post("/pair/claim", pair_claim)
     r.add_get("/api/hello", api_hello)
     r.add_post("/api/summon", api_summon)
+    r.add_post("/api/listen", api_listen)
     r.add_post("/api/quit", api_quit)
     r.add_post("/api/claude/hook", api_claude_hook)
     r.add_post("/api/claude/permission", api_claude_permission)
@@ -935,7 +981,9 @@ def build_app() -> web.Application:
         app["tasks"] = [asyncio.create_task(T.watch_clipboard()), asyncio.create_task(T.stats_loop()),
                         asyncio.create_task(T.nova.loop()), asyncio.create_task(T.updater.loop()),
                         asyncio.create_task(announce_update())]
-        asyncio.get_running_loop().run_in_executor(None, control.installed_apps)  # warm the app list
+        asyncio.get_running_loop().run_in_executor(None, warm_apps)  # load the app and game index, rescan if old
+        T.listener.apply()  # "Hey Nova" in the background, if it's on
+        asyncio.get_running_loop().call_later(5, lambda: asyncio.ensure_future(T.nova.prewarm()))
 
     async def on_stop(app):
         for t in app["tasks"]:
