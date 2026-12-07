@@ -41,7 +41,7 @@ def warm_apps():
     apps.all_apps()
     apps.refresh_in_background()
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"
@@ -308,9 +308,16 @@ async def body(request) -> dict:
 
 # ---------------------------------------------------------------- static
 async def index(request):
-    # asset links carry the version, so phones load the new app right after an update
+    # asset links carry the version and the file's age, so every device loads the new app right after an update
     html = (config.WEB_DIR / "index.html").read_text(encoding="utf-8")
-    html = re.sub(r'(/assets/[\w./-]+\.(?:js|css))"', rf'\1?v={VERSION}"', html)
+
+    def stamp(m):
+        try:
+            t = int((config.WEB_DIR / m[1].removeprefix("/assets/")).stat().st_mtime)
+        except OSError:
+            t = 0
+        return f'{m[1]}?v={VERSION}-{t}"'
+    html = re.sub(r'(/assets/[\w./-]+\.(?:js|css))"', stamp, html)
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
@@ -765,10 +772,12 @@ async def api_nova_settings(request):
     d = await body(request)
     a = T.cfg["assistant"]
     restart = False
+    old_language = a.get("language")
     for k in ("name", "user_name", "location", "language"):
         if k in d:
-            a[k] = str(d[k]).strip()[:60] or a[k] if k == "name" else str(d[k]).strip()[:60]
-            restart |= k == "name"
+            new = (str(d[k]).strip()[:60] or a[k]) if k == "name" else str(d[k]).strip()[:60]
+            restart |= k == "name" and new != a[k]
+            a[k] = new
     if d.get("voice") in voice.VOICE_IDS:
         a["voice"] = d["voice"]
     if "rate" in d and re.fullmatch(r"[+-]\d{1,2}%", str(d["rate"])):
@@ -809,7 +818,11 @@ async def api_nova_settings(request):
         lc["model"] = d["listen_model"]
     if "listen_follow_up" in d:
         lc["follow_up"] = bool(d["listen_follow_up"])
-    if "language" in d:
+    if "listen_device" in d:
+        dev = str(d["listen_device"])[:200]
+        listen_changed |= dev != lc.get("device", "")
+        lc["device"] = dev
+    if a.get("language") != old_language:
         listen_changed = True
     config.save(T.cfg)
     if listen_changed:

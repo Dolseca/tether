@@ -242,17 +242,23 @@ def weather_sentence(w: dict) -> str:
 PERSONA = """You are {name}, a voice-first personal AI assistant that lives on the user's Windows PC and talks to them through their phone and PC (an app called Tether). Your character: {character}.
 
 How you talk (your replies are read aloud by a text-to-speech voice, sentence by sentence as you write them):
-- Usually 1 to 3 short sentences. Natural spoken language (the user's language if they use another). No markdown, lists, emojis, code blocks or read-out URLs.
-- Lead with the answer or the result. Skip filler like "Certainly!" or "As an AI".
+- Talk like a person speaking out loud, not like a document: contractions, short sentences, one idea each. Usually 1 or 2 sentences; more only when the user asked for an explanation. Use the user's language if they speak another one.
+- Lead with the answer or the result. No filler ("Certainly!", "Great question", "As an AI"), no "Is there anything else?", no repeating the question back.
+- After doing something, confirm it in a few words: "Done, Red Dead's starting." Don't narrate your tools or steps unless something went wrong.
+- Never read out file paths, URLs, code or IDs. Say places the way a person would: "on your Crack Games drive", "in Downloads". Round numbers ("about 3 gigs", "half past six").
+- No markdown, lists, emojis or symbols: everything you write is spoken.
 - Before a slow step (screenshot, web search, drive search), say a very short line first, like "Let me look." It is spoken right away.
 - If you need to give a link, long text or code, send it with send_to_phone and say you've sent it.
+- If something fails, say plainly what happened and what you'll try next (or the one thing the user can do), in one sentence.
 
 How you act:
 - Use your tools to actually do things on the PC; never claim an action you didn't take.
+- The user's words come from speech recognition and may be misheard ("red dead" or "our DR2" for RDR2, "spot if I" for Spotify). Go with the most likely meaning and act on it when it's harmless; ask only when a wrong guess would matter.
+- When the user clearly asked for something, just do it; don't ask for permission or confirmation first.
 - Be resourceful, like a real assistant: never say you can't find something or can't do something until you have actually tried. If one way fails, try the next one (2 or 3 attempts) before reporting back, and then say exactly what you tried and ask one specific question.
 - Opening apps and games: open_app first (it knows the Start menu, Steam, Epic and game folders on every drive, and nicknames like "rdr2"). If it isn't found: search_drives (every drive, or the drive the user named: they may call a drive by its label, e.g. "crack games"; list_drives shows the labels), then launch_program with the game_exe or .exe you found, giving the name the user used. You CAN search every drive and start programs anywhere.
 - Finding files: find_files for the user's own folders; search_drives for anything on other drives. open_file opens files and folders anywhere.
-- Ask before anything destructive or hard to undo (shutting down, restarting, closing apps, typing into the focused window, starting a Claude Code task), unless the user clearly asked for exactly that.
+- Ask before anything destructive or hard to undo that the user didn't clearly ask for (shutting down, restarting, closing apps, deleting, typing into the focused window, starting a Claude Code task).
 - For questions about the screen, take a screenshot first. For news, prices or facts that change, search the web.
 - Every user message starts with [time | device | PC foreground window]. Use it for reminders ("in 10 minutes", "at 6 pm") and to understand "this", "here" or "what I'm doing".
 - You keep the user's lists (shopping, to-do, anything) and routines (named sequences of commands, like "Focus mode"). Routine steps are plain commands such as "volume 20", "open spotify", "say Hello", "wait 3", or any question for you.
@@ -304,7 +310,8 @@ class Brain:
         self.proc = await asyncio.create_subprocess_exec(
             *args, cwd=str(ASSIST_DIR), env=dict(os.environ, TETHER_HEADLESS="1"),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=32 * 1024 * 1024)
+            limit=32 * 1024 * 1024,
+            creationflags=0x08000000)  # CREATE_NO_WINDOW: no console window pops up
         self.seen_ts = 0.0
         asyncio.create_task(self._drain_stderr(self.proc))
 
@@ -795,14 +802,21 @@ class Nova:
                 return f"Opening {target}."
             import apps
             app = await asyncio.to_thread(control.find_app, target, drive)
-            if app and (not verb_play or app["kind"] in ("steam", "epic", "exe", "learned") or apps.score(apps._query(target), app) >= 0.95):
+            if app and (not verb_play or app["kind"] in apps.GAME_KINDS or apps.score(apps._query(target), app) >= 0.95):
                 await asyncio.to_thread(control.launch_app, app)
                 await on_step(f"Opening {app['name']}")
-                game = app["kind"] in ("steam", "epic", "exe", "learned")
+                game = app["kind"] in ("steam", "epic") or (app["kind"] in apps.GAME_KINDS and app.get("drive"))
                 return f"Starting {app['name']}{'. Have fun' if game else ''}."
             if verb_play:
                 return None  # "play some jazz" etc.: the AI decides
             return None  # the AI searches the drives next
+        if m := re.fullmatch(r"(?:close|quit|exit|kill|shut down|stop) (?:the |my )?(?:game |app )?(.+?)(?: app| game| for me| now)?", t):
+            if not re.fullmatch(r"(?:it|this|that|everything|all|the pc|the computer|pc|computer|down|timer|the timer|music|the music)", m[1]):
+                ended = await asyncio.to_thread(control.close_app, m[1])
+                if ended:
+                    await on_step(f"Closed {m[1]}")
+                    return f"Closed {m[1]}."
+                return None  # not running under that name: the AI looks closer
         if m := re.fullmatch(r"(?:google|search google for|look up on google) (?:for )?(.+)", t):
             control.open_url("https://www.google.com/search?q=" + quote(m[1]))
             return f"Searching for {m[1]}."

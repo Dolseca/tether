@@ -186,7 +186,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .ring { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 85%, #000); color: #fff; text-align: center; animation: pulse 1s infinite alternate; }
 .ring div { display: grid; gap: 18px; padding: 24px; font-size: 20px; }
 @keyframes pulse { to { background: color-mix(in srgb, var(--bad) 85%, #000); } }
-.toasts { position: fixed; left: 16px; right: 16px; bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom)); z-index: 30; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+.toasts { position: fixed; left: 16px; right: 16px; bottom: calc(var(--nav-h) + 72px + env(safe-area-inset-bottom)); z-index: 30; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 .toast { max-width: 520px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 10px; font-size: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.3); animation: up .2s ease-out; pointer-events: auto; }
 .toast.bad { background: var(--bad); color: #fff; }
 @keyframes up { from { transform: translateY(8px); opacity: 0; } }
@@ -235,7 +235,16 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
 .mic.live { background: var(--bad); color: #fff; animation: micpulse 1.1s infinite; }
 @keyframes micpulse { 50% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--bad) 20%, transparent); } }
 .send { background: var(--panel-2); color: var(--text); }
-.nova-toggles { margin-top: 10px; }
+.nova-toggles { margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.nova-toggles .check { white-space: nowrap; padding: 6px 12px 6px 10px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); font-size: 13px; cursor: pointer; }
+.nova-toggles .check.hidden { display: none; }
+.nova-toggles .check:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--text); }
+.nova-toggles .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+/* the quick-ask row scrolls sideways: fade its edges so a cut-off chip reads as "more this way", not as overlap */
+.chips { -webkit-mask: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 28px), transparent);
+  mask: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 28px), transparent); }
+@media (min-width: 760px) { .chips { flex-wrap: wrap; justify-content: center; overflow: visible; -webkit-mask: none; mask: none; } }
 .reminder { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; padding: 7px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line)); margin-top: 8px; }
 .reminder button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .bottom button span { white-space: nowrap; }
@@ -299,6 +308,17 @@ html.hud-open body { overflow: hidden; }
   .hud-center #orb, .hud-center .orb-btn { width: min(70vw, 46vh); height: min(70vw, 46vh); }
   .hud-clock { font-size: 44px; }
 }
+@media (max-width: 560px) {
+  .hud-grid { grid-template-columns: 1fr; grid-template-areas: "top" "center" "left" "right"; padding: 16px; gap: 14px; }
+  .hud-top { flex-direction: column; gap: 10px; padding-right: 46px; }
+  .hud-clock { font-size: 40px; white-space: nowrap; }
+  .hud-weather { text-align: left; padding-right: 0; }
+  .hud-temp { text-align: left; font-size: 30px; }
+  .hud-left { flex-direction: row; flex-wrap: nowrap; justify-content: space-around; }
+  .gauge, .gauge-ring { width: 74px; }
+  .gauge-ring { height: 74px; font-size: 16px; }
+  .hud-center #orb, .hud-center .orb-btn { width: min(78vw, 40vh); height: min(78vw, 40vh); }
+}
 
 /* mini pop-up window (PC shortcut) */
 html.mini .top, html.mini .bottom, html.mini #novaChips, html.mini #remindersBox, html.mini #listsBox,
@@ -307,6 +327,29 @@ html.mini main { padding: 8px 12px 12px; }
 html.mini #orb, html.mini .orb-btn { width: 190px; height: 190px; }
 html.mini .chat { max-height: 34vh; }
 html.mini .askbar { bottom: 8px; }
+
+/* simpler settings (3.3) */
+.saved-note { margin: -4px 0 8px; }
+.toggle.big { padding: 4px 0 8px; }
+.toggle.big b { font-size: 16px; display: block; }
+.toggle.big small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.toggle.big input { width: 24px; height: 24px; }
+.listen-status { margin: 0 0 6px; font-size: 13px; padding: 7px 10px; border-radius: 9px; background: var(--panel-2); color: var(--muted); }
+.listen-status.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel-2)); }
+.listen-status.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 9%, var(--panel-2)); }
+.heard ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.heard li { display: flex; gap: 8px; font-size: 13px; color: var(--muted); min-width: 0; }
+.heard li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.heard li.woke { color: var(--text); }
+.heard .t { flex: none; font-variant-numeric: tabular-nums; opacity: .7; }
+.row.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; }
+.row.two .field { min-width: 0; }
+@media (max-width: 380px) { .row.two { grid-template-columns: 1fr; } }
+details.more > summary { cursor: pointer; font-weight: 600; padding: 4px 0; list-style: none; display: flex; justify-content: space-between; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::after { content: "▾"; color: var(--muted); transition: transform .15s; }
+details.more[open] > summary::after { transform: rotate(180deg); }
+details.more[open] > summary { margin-bottom: 6px; }
 
 /* updates */
 .upd-status { margin: 0 0 8px; font-weight: 600; }

@@ -69,7 +69,7 @@ DEFAULTS = {
         # On-PC speech recognition (Whisper): "wake" = always listen for "Hey Nova" in the background,
         # model = base (fast), small (accurate) or medium (most accurate), follow_up = keep listening
         # for a few seconds after she asks you something.
-        "listen": {"wake": False, "model": "small", "follow_up": True, "native": True},
+        "listen": {"wake": True, "model": "small", "follow_up": True, "native": True, "device": ""},
         "briefing_time": "",        # e.g. "08:00": she gives your briefing by herself at that time
         # Things she tells you about without being asked.
         "alerts": {"battery": True, "disk": True, "cpu": True, "downloads": True},
@@ -118,6 +118,10 @@ def load() -> dict:
         if cfg["assistant"].get("rate") in ("+0%", "+4%"):
             cfg["assistant"]["rate"] = "+12%"
         cfg["schema"] = 4
+        changed = True
+    if cfg.get("schema", 0) < 5:  # 3.3: "Hey Nova" on the PC is on unless you turned it off
+        cfg["assistant"].setdefault("listen", {})["wake"] = True
+        cfg["schema"] = 5
         changed = True
     if changed:
         save(cfg)

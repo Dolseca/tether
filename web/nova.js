@@ -105,61 +105,82 @@ function renderMemory() {
     : [el("li", { class: "empty" }, "Nothing yet.")]));
 }
 
+// Sets a field from the PC's settings, unless you're in the middle of changing it.
+function setField(id, prop, value) {
+  const f = $(id);
+  if (f && f !== document.activeElement) f[prop] = value;
+}
+
 function renderNovaSettings() {
   const a = nset();
-  $("#aName").value = a.name || "Nova";
-  $("#aUser").value = a.user_name || "";
+  setField("#aName", "value", a.name || "Nova");
+  setField("#aUser", "value", a.user_name || "");
   const sel = $("#aVoice");
-  sel.replaceChildren(...state.nova.voices.map(v => el("option", { value: v.id }, v.label)),
-    el("option", { value: "device" }, "This device's own voice (offline)"));
-  sel.value = store.get("deviceVoice", false) || !state.nova.neural_voice ? "device" : a.voice;
-  $("#aPers").replaceChildren(...(state.nova.personalities || []).map(p => el("option", { value: p.id }, p.label)));
-  $("#aPers").value = a.personality || "classic";
-  $("#aRate").value = parseInt(a.rate, 10) || 0;
-  $("#aPitch").value = parseInt(a.pitch, 10) || 0;
+  if (sel !== document.activeElement) {
+    sel.replaceChildren(...state.nova.voices.map(v => el("option", { value: v.id }, v.label)),
+      el("option", { value: "device" }, "This device's own voice (offline)"));
+    sel.value = store.get("deviceVoice", false) || !state.nova.neural_voice ? "device" : a.voice;
+  }
+  if ($("#aPers") !== document.activeElement) {
+    $("#aPers").replaceChildren(...(state.nova.personalities || []).map(p => el("option", { value: p.id }, p.label)));
+    $("#aPers").value = a.personality || "classic";
+  }
+  setField("#aRate", "value", parseInt(a.rate, 10) || 0);
+  setField("#aPitch", "value", parseInt(a.pitch, 10) || 0);
   $("#aFx").checked = store.get("voiceFx", false);
-  $("#aPc").checked = !!a.speak_on_pc;
-  $("#aAnnounce").checked = !!a.announce;
-  $("#aWeb").checked = a.web !== false;
-  $("#aModel").value = a.model || "auto";
-  $("#aLang").value = a.language || "en-US";
-  $("#aLoc").value = a.location || "";
-  $("#aHotkey").value = a.hotkey || "";
+  setField("#aPc", "checked", !!a.speak_on_pc);
+  setField("#aAnnounce", "checked", !!a.announce);
+  setField("#aWeb", "checked", a.web !== false);
+  setField("#aModel", "value", a.model || "auto");
+  setField("#aLang", "value", a.language || "en-US");
+  setField("#aLoc", "value", a.location || "");
+  setField("#aHotkey", "value", a.hotkey || "");
   const hk = state.nova.hotkey || {};
   $("#aHotkeyHint").textContent = hk.error ? `Not active: ${hk.error}. Try another combination.`
-    : hk.ok ? `Press ${hk.combo.toUpperCase()} anywhere on the PC: a chime, then just talk. No window needed.` : "Off.";
+    : hk.ok ? `Press ${hk.combo.toUpperCase()} anywhere on the PC: a chime, then just talk.` : "Off.";
   const ls = a.listen || {};
-  $("#aWakePc").checked = !!ls.wake;
-  $("#aListenModel").value = ls.model || "small";
-  $("#aFollow").checked = ls.follow_up !== false;
+  setField("#aWakePc", "checked", !!ls.wake);
+  setField("#aListenModel", "value", ls.model || "small");
+  setField("#aFollow", "checked", ls.follow_up !== false);
   $$(".nova-name").forEach(n => { n.textContent = novaName(); });
   renderListenHint();
-  $("#aBrief").value = a.briefing_time || "";
+  setField("#aBrief", "value", a.briefing_time || "");
   const al = a.alerts || {};
-  $("#alBattery").checked = al.battery !== false; $("#alDisk").checked = al.disk !== false;
-  $("#alCpu").checked = al.cpu !== false; $("#alDownloads").checked = al.downloads !== false;
-  $("#aHint").textContent = canListen
-    ? "Voice input is on: tap the orb or the mic."
-    : "Voice input needs a secure page (HTTPS via Tailscale, or localhost on the PC). Until then, use the microphone on your keyboard.";
+  setField("#alBattery", "checked", al.battery !== false); setField("#alDisk", "checked", al.disk !== false);
+  setField("#alCpu", "checked", al.cpu !== false); setField("#alDownloads", "checked", al.downloads !== false);
+  $("#aHint").textContent = canListen ? ""
+    : "To talk from this device, open Tether over HTTPS (Tailscale) or use the Tether phone app; until then, use your keyboard's microphone.";
   $("#speakHere").checked = store.get("speakHere", true);
   $("#convMode").checked = store.get("convMode", false);
-  $("#wakeWrap").classList.toggle("hidden", !(canListen && NOVA_DEVICE === "pc" && !MINI));
-  $("#wakeWord").checked = store.get("wake", false);
-  wakeWanted = canListen && NOVA_DEVICE === "pc" && !MINI && store.get("wake", false);
-  if (wakeWanted && novaState === "idle" && !wake) startWake();
+  // "Hey Nova" on the Nova tab switches the PC's own background listener (the same switch as in Settings).
+  $("#wakeWrap").classList.toggle("hidden", NOVA_DEVICE !== "pc" || MINI);
+  setField("#wakeWord", "checked", !!ls.wake);
+  wakeWanted = false;
 }
 
 function renderListenHint() {
   const l = state.nova.listen || {}, ls = nset().listen || {};
-  let t;
-  if (l.state === "installing") t = `Downloading the speech engine… ${Math.round((l.progress || 0) * 100)}% (once)`;
+  let t, cls = "";
+  if (l.state === "installing") t = `Getting the speech engine ready… ${Math.round((l.progress || 0) * 100)}% (only the first time)`;
   else if (l.state === "loading") t = (l.detail || "Loading the speech model") + "…";
-  else if (l.state === "error") t = l.detail || "The speech engine stopped.";
-  else if (l.state === "wake") t = `On: say “Hey ${novaName()}, …” any time, even with this window closed.`;
-  else if (["listening", "hearing", "thinking"].includes(l.state)) t = l.detail || "Listening…";
-  else t = (ls.wake ? "Starting…" : "Off. The shortcut and the PC app's mic button still use it.")
-    + (l.installed ? "" : " The first use downloads the speech engine (about 110 MB) and a speech model (about 250 MB).");
-  $("#aListenHint").textContent = t;
+  else if (l.state === "error") { t = l.detail || "The speech engine stopped."; cls = "bad"; }
+  else if (l.state === "wake") { t = `Listening. Say “Hey ${novaName()}, …” any time.`; cls = "on"; }
+  else if (["listening", "hearing", "thinking"].includes(l.state)) { t = l.detail || "Listening…"; cls = "on"; }
+  else t = (ls.wake ? "Starting…" : "Off. The keyboard shortcut and the mic button still work.")
+    + (l.installed ? "" : " The first time, it downloads the speech engine (about 350 MB in all).");
+  const h = $("#aListenHint");
+  h.textContent = t; h.className = "listen-status " + cls;
+  const devs = l.devices || [], mic = $("#aMic");
+  if (mic !== document.activeElement) {
+    mic.replaceChildren(el("option", { value: "" }, "Windows default microphone"), ...devs.map(d => el("option", { value: d }, d)));
+    if (ls.device && !devs.includes(ls.device)) mic.append(el("option", { value: ls.device }, ls.device + " (not found)"));
+    mic.value = ls.device || "";
+  }
+  mic.closest(".field").classList.toggle("hidden", !devs.length && !ls.device);
+  const heard = l.recent || [];
+  $("#aHeardBox").classList.toggle("hidden", !heard.length);
+  $("#aHeard").replaceChildren(...heard.slice(0, 5).map(r => el("li", { class: r.woke ? "woke" : "" },
+    el("span", { class: "t" }, r.t), el("span", {}, (r.woke ? "✓ " : "") + r.text))));
 }
 
 /* ------------------------------------------------------------ routines editor (Settings) */
@@ -315,8 +336,10 @@ $("#convMode").addEventListener("change", (e) => {
 });
 $("#wakeWord").addEventListener("change", (e) => {
   unlockAudio();
-  store.set("wake", e.target.checked); wakeWanted = e.target.checked;
-  if (wakeWanted) { startWake(); toast(`Listening for “Hey ${novaName()}” while this page is open`); } else stopWake();
+  const on = e.target.checked;
+  $("#aWakePc").checked = on;
+  guard(() => post("/api/nova/settings", { listen_wake: on }),
+    on ? `Say “Hey ${novaName()}” any time, even with the window closed` : `“Hey ${novaName()}” off`);
 });
 
 /* ------------------------------------------------------------ listening */
@@ -513,20 +536,21 @@ $("#aPreview").addEventListener("click", () => {
   audioEl.play().catch((e) => toast("Couldn't play: " + e.message, true));
 });
 function signed(v, unit) { v = parseInt(v, 10) || 0; return (v >= 0 ? "+" : "") + v + unit; }
-$("#aSave").addEventListener("click", () => {
-  const v = $("#aVoice").value;
-  store.set("deviceVoice", v === "device");
-  const body = {
-    name: $("#aName").value, user_name: $("#aUser").value, location: $("#aLoc").value, language: $("#aLang").value,
-    rate: signed($("#aRate").value, "%"), pitch: signed($("#aPitch").value, "Hz"), model: $("#aModel").value,
-    personality: $("#aPers").value, speak_on_pc: $("#aPc").checked, announce: $("#aAnnounce").checked, web: $("#aWeb").checked,
-    hotkey: $("#aHotkey").value, briefing_time: $("#aBrief").value,
-    listen_wake: $("#aWakePc").checked, listen_model: $("#aListenModel").value, listen_follow_up: $("#aFollow").checked,
-    alerts: { battery: $("#alBattery").checked, disk: $("#alDisk").checked, cpu: $("#alCpu").checked, downloads: $("#alDownloads").checked },
-  };
-  if (v !== "device") body.voice = v;
-  guard(() => post("/api/nova/settings", body), "Assistant saved");
-});
+// Every setting saves by itself the moment you change it (text boxes when you leave them).
+function settingValue(f) {
+  const key = f.dataset.save;
+  if (key === "alerts") return { battery: $("#alBattery").checked, disk: $("#alDisk").checked, cpu: $("#alCpu").checked, downloads: $("#alDownloads").checked };
+  if (key === "rate") return signed(f.value, "%");
+  if (key === "pitch") return signed(f.value, "Hz");
+  return f.type === "checkbox" ? f.checked : f.value;
+}
+const SAVED_MSG = { listen_wake: (v) => v ? `Say “Hey ${novaName()}” any time` : `“Hey ${novaName()}” off`, listen_device: () => "Microphone changed" };
+$$("#tab-settings [data-save]").forEach(f => f.addEventListener("change", () => {
+  const key = f.dataset.save, val = settingValue(f);
+  if (key === "voice") { store.set("deviceVoice", val === "device"); if (val === "device") return toast("Using this device's voice"); }
+  if (key === "listen_wake") $("#wakeWord").checked = val;
+  guard(() => post("/api/nova/settings", { [key]: val }), SAVED_MSG[key] ? SAVED_MSG[key](val) : "Saved");
+}));
 $("#novaReset").addEventListener("click", () => guard(() => post("/api/nova/reset"), "New conversation"));
 
 /* ------------------------------------------------------------ HUD */

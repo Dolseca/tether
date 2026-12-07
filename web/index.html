@@ -67,7 +67,7 @@
         <input id="novaInput" placeholder="Ask Nova anything…" autocomplete="off" enterkeyhint="send">
         <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-3-7z"/></svg></button>
       </form>
-      <div class="row between nova-toggles">
+      <div class="nova-toggles">
         <label class="check"><input type="checkbox" id="convMode"> Conversation mode</label>
         <label class="check hidden" id="wakeWrap"><input type="checkbox" id="wakeWord"> <span id="wakeLabel">“Hey Nova”</span></label>
         <label class="check"><input type="checkbox" id="speakHere"> Speak replies</label>
@@ -240,44 +240,56 @@
 
     <!-- ============ SETTINGS ============ -->
     <section class="tab hidden" id="tab-settings">
-      <h2>Assistant</h2>
-      <div class="card">
-        <label class="field">Assistant's name <input id="aName" maxlength="30" autocomplete="off"></label>
-        <label class="field">What should she call you? <input id="aUser" maxlength="30" placeholder="Your name" autocomplete="off"></label>
-        <label class="field">Voice
-          <span class="row"><select id="aVoice"></select><button type="button" class="btn small" id="aPreview">Preview</button></span>
-        </label>
-        <label class="field">Speed <input type="range" id="aRate" min="-30" max="40" step="2"></label>
-        <label class="field">Pitch <input type="range" id="aPitch" min="-12" max="12" step="1"></label>
-        <label class="toggle"><span>AI voice effect (subtle synthetic shimmer)</span><input type="checkbox" id="aFx"></label>
-        <label class="toggle"><span>Also speak on the PC speakers</span><input type="checkbox" id="aPc"></label>
-        <label class="toggle"><span>Say Claude alerts and reminders out loud</span><input type="checkbox" id="aAnnounce"></label>
-        <label class="toggle"><span>Let her search the web</span><input type="checkbox" id="aWeb"></label>
-        <label class="field">Personality <select id="aPers"></select></label>
-        <label class="field">Brain
-          <select id="aModel"><option value="auto">Auto · fast, thinks harder when needed</option><option value="haiku">Fast · Haiku</option><option value="sonnet">Smarter · Sonnet</option><option value="opus">Smartest · Opus (slower)</option></select>
-        </label>
-        <label class="field">Listening language
-          <select id="aLang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
-        </label>
-        <label class="field">Weather city <input id="aLoc" placeholder="Automatic" autocomplete="off"></label>
-        <label class="toggle"><span>Listen for “Hey <span class="nova-name">Nova</span>” on the PC, in the background (works with the window closed)</span><input type="checkbox" id="aWakePc"></label>
-        <label class="field">PC speech recognition
-          <select id="aListenModel"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option></select>
-        </label>
-        <label class="toggle"><span>Keep listening a few seconds when she asks you something</span><input type="checkbox" id="aFollow"></label>
-        <p class="hint" id="aListenHint"></p>
-        <label class="field">PC shortcut to talk to her <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off"></label>
-        <p class="hint" id="aHotkeyHint"></p>
-        <label class="field">Daily briefing by herself at <input type="time" id="aBrief"></label>
-        <p class="hint">She tells you without being asked about:</p>
-        <label class="toggle"><span>Low battery</span><input type="checkbox" id="alBattery"></label>
-        <label class="toggle"><span>Disk almost full</span><input type="checkbox" id="alDisk"></label>
-        <label class="toggle"><span>CPU maxed out for a while</span><input type="checkbox" id="alCpu"></label>
-        <label class="toggle"><span>Finished downloads</span><input type="checkbox" id="alDownloads"></label>
-        <div class="row end"><button class="btn primary" id="aSave">Save</button></div>
-        <p class="hint" id="aHint"></p>
+      <h2><span class="nova-name">Nova</span></h2>
+      <p class="hint saved-note">Changes save by themselves.</p>
+      <div class="card wake-card">
+        <label class="toggle big"><span><b>“Hey <span class="nova-name">Nova</span>”</b><small>Say it any time; she listens with the PC's microphone, even with every window closed.</small></span><input type="checkbox" id="aWakePc" data-save="listen_wake"></label>
+        <p class="listen-status" id="aListenHint"></p>
+        <label class="field">Microphone <select id="aMic" data-save="listen_device"></select></label>
+        <div id="aHeardBox" class="heard hidden">
+          <p class="hint">What she heard just now (✓ = she woke up):</p>
+          <ul id="aHeard"></ul>
+        </div>
       </div>
+      <div class="card">
+        <label class="field">Voice
+          <span class="row"><select id="aVoice" data-save="voice"></select><button type="button" class="btn small" id="aPreview">▶ Hear it</button></span>
+        </label>
+        <label class="field">Speaking speed <input type="range" id="aRate" min="-30" max="40" step="2" data-save="rate"></label>
+        <label class="field">Personality <select id="aPers" data-save="personality"></select></label>
+        <div class="row two">
+          <label class="field">Her name <input id="aName" maxlength="30" autocomplete="off" data-save="name"></label>
+          <label class="field">Your name <input id="aUser" maxlength="30" placeholder="What she calls you" autocomplete="off" data-save="user_name"></label>
+        </div>
+      </div>
+      <details class="card more">
+        <summary>More options</summary>
+        <label class="toggle"><span>Also speak on the PC speakers</span><input type="checkbox" id="aPc" data-save="speak_on_pc"></label>
+        <label class="toggle"><span>Say Claude alerts and reminders out loud</span><input type="checkbox" id="aAnnounce" data-save="announce"></label>
+        <label class="toggle"><span>Let her search the web</span><input type="checkbox" id="aWeb" data-save="web"></label>
+        <label class="toggle"><span>Keep listening a few seconds after she asks you something</span><input type="checkbox" id="aFollow" data-save="listen_follow_up"></label>
+        <label class="field">Brain
+          <select id="aModel" data-save="model"><option value="auto">Auto · quick, thinks harder when needed</option><option value="haiku">Fastest · Haiku</option><option value="sonnet">Smarter · Sonnet</option><option value="opus">Smartest · Opus (slower)</option></select>
+        </label>
+        <label class="field">Hearing accuracy (PC)
+          <select id="aListenModel" data-save="listen_model"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option></select>
+        </label>
+        <label class="field">Language you speak
+          <select id="aLang" data-save="language"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
+        </label>
+        <label class="field">Keyboard shortcut to talk <input id="aHotkey" placeholder="ctrl+alt+n (empty = off)" autocomplete="off" autocapitalize="off" data-save="hotkey"></label>
+        <p class="hint" id="aHotkeyHint"></p>
+        <label class="field">Voice pitch <input type="range" id="aPitch" min="-12" max="12" step="1" data-save="pitch"></label>
+        <label class="toggle"><span>AI voice effect (subtle shimmer)</span><input type="checkbox" id="aFx"></label>
+        <label class="field">Weather city <input id="aLoc" placeholder="Automatic" autocomplete="off" data-save="location"></label>
+        <label class="field">Daily briefing by herself at <input type="time" id="aBrief" data-save="briefing_time"></label>
+        <p class="hint">She tells you without being asked about:</p>
+        <label class="toggle"><span>Low battery</span><input type="checkbox" id="alBattery" data-save="alerts"></label>
+        <label class="toggle"><span>Disk almost full</span><input type="checkbox" id="alDisk" data-save="alerts"></label>
+        <label class="toggle"><span>CPU maxed out for a while</span><input type="checkbox" id="alCpu" data-save="alerts"></label>
+        <label class="toggle"><span>Finished downloads</span><input type="checkbox" id="alDownloads" data-save="alerts"></label>
+        <p class="hint" id="aHint"></p>
+      </details>
 
       <h2>Routines</h2>
       <div class="card">

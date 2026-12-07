@@ -188,7 +188,8 @@ class ClaudeBridge:
         env = dict(os.environ, TETHER_HEADLESS="1")
         run.proc = await asyncio.create_subprocess_exec(
             *args, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=32 * 1024 * 1024)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=32 * 1024 * 1024,
+            creationflags=0x08000000)  # CREATE_NO_WINDOW: no console window pops up
         run.status = "running"
         await self.ctx.broadcast({"type": "run_update", "run": run.summary()})
         asyncio.create_task(self._pump(run))

@@ -205,6 +205,8 @@ class Listener:
         self.vocab = ""
         self.vocab_t = 0.0
         self.heard = ""
+        self.recent = collections.deque(maxlen=8)   # what she heard lately, shown in Settings
+        self.devices = []
 
     # ---------------------------------------------------------- settings
     def cfg(self) -> dict:
@@ -217,7 +219,13 @@ class Listener:
         c = self.cfg()
         return {"state": self.state, "detail": self.detail, "progress": round(self.progress, 2),
                 "wake": bool(c.get("wake")), "model": c.get("model", "small"), "follow_up": c.get("follow_up", True),
-                "installed": pack_ready() or _importable(), "models": MODELS, "heard": self.heard}
+                "installed": pack_ready() or _importable(), "models": MODELS, "heard": self.heard,
+                "recent": list(self.recent), "devices": self.devices, "device": c.get("device", "")}
+
+    def _note(self, text: str, woke: bool):
+        """Remember what she heard (shown in Settings, so you can see the microphone works)."""
+        self.recent.appendleft({"t": time.strftime("%H:%M:%S"), "text": text[:120], "woke": woke})
+        self._emit({"type": "listen", "listen": self.public()})
 
     def _set(self, state: str, detail: str = "", progress: float = None):
         self.state, self.detail = state, detail
@@ -287,7 +295,34 @@ class Listener:
             if not activate_pack():
                 raise RuntimeError("the speech engine didn't load after downloading")
         self._load_models()
+        self._list_devices()
         return True
+
+    def _list_devices(self):
+        try:
+            import sounddevice as sd
+            apis = sd.query_hostapis()
+            mme = next((i for i, a in enumerate(apis) if "MME" in a["name"]), None)
+            names = []
+            for d in sd.query_devices():
+                if d["max_input_channels"] > 0 and (mme is None or d["hostapi"] == mme):
+                    n = d["name"].strip()
+                    if n and n not in names and "Sound Mapper" not in n:
+                        names.append(n)
+            self.devices = names
+        except Exception as e:
+            print(f"[listen] devices: {e}")
+
+    def _device(self):
+        """The microphone chosen in Settings (by name), or None for the Windows default."""
+        want = (self.cfg().get("device") or "").strip()
+        if not want:
+            return None
+        import sounddevice as sd
+        for i, d in enumerate(sd.query_devices()):
+            if d["max_input_channels"] > 0 and d["name"].strip() == want:
+                return i
+        return None
 
     def _model_names(self):
         lang = (self.T.cfg["assistant"].get("language") or "en-US").split("-")[0].lower()
@@ -334,25 +369,43 @@ class Listener:
                 self.audio.put_nowait(indata[:, 0].copy())
             except queue.Full:
                 pass
-        try:
-            stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=CHUNK, callback=on_audio)
-            stream.start()
-        except Exception as e:
-            self._set("error", f"No microphone ({e}). Check Windows Settings > Privacy > Microphone.")
-            chime("error")
-            self.want_command.clear()
-            return
-        print("[listen] microphone open")
-        try:
-            self._loop()
-        finally:
-            stream.stop()
-            stream.close()
-            while not self.audio.empty():
-                self.audio.get_nowait()
-            if self.state not in ("error",):
-                self._set("off")
-            print("[listen] microphone closed")
+        failures = 0
+        while not self.stop_ev.is_set():
+            try:
+                stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=CHUNK,
+                                        callback=on_audio, device=self._device())
+                stream.start()
+            except Exception as e:
+                print(f"[listen] microphone: {e}")
+                self._set("error", f"Can't open the microphone ({e}). Check Windows Settings > Privacy > Microphone, "
+                                   "and pick your microphone in Nova's settings.")
+                chime("error")
+                self.want_command.clear()
+                return
+            print("[listen] microphone open")
+            try:
+                self._loop()
+                break  # stopped normally
+            except Exception as e:  # never die silently: log it and start listening again
+                import traceback
+                traceback.print_exc()
+                failures += 1
+                self._set("error", f"Listening hiccup ({e}); restarting…")
+                if failures > 5:
+                    self._set("error", f"Listening keeps failing: {e}")
+                    return
+                time.sleep(2)
+            finally:
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+                while not self.audio.empty():
+                    self.audio.get_nowait()
+                print("[listen] microphone closed")
+        if self.state != "error":
+            self._set("off")
 
     def _loop(self):
         pre = collections.deque(maxlen=12)       # ~380 ms before speech starts
@@ -433,7 +486,7 @@ class Listener:
                 w = " ".join(words[i:i + span])
                 if not w:
                     continue
-                if w in names or (span == 1 and len(w) >= 3 and difflib.SequenceMatcher(None, w, main).ratio() >= 0.8):
+                if w in names or (span == 1 and len(w) >= 3 and difflib.SequenceMatcher(None, w, main).ratio() >= 0.75):
                     # cut the original text after the same number of words
                     toks = re.findall(r"\S+", text)
                     return len(" ".join(toks[:i + span])) if i + span <= len(toks) else len(text)
@@ -468,7 +521,7 @@ class Listener:
                 self.vocab = ""
             self.vocab_t = time.time()
         nm = self.T.cfg["assistant"].get("name") or "Nova"
-        return f"{nm}, open Red Dead Redemption 2. {nm}, what's the weather? Apps and games: {self.vocab}."
+        return f"{nm}, open Spotify. {nm}, what's the weather? Apps and games on this PC: {self.vocab}."
 
     HALLUCINATIONS = re.compile(r"^(thank you\.?|thanks for watching!?|you|bye\.?|\.+|subtitles by .*|\[.*\]|\(.*\))$", re.I)
 
@@ -479,6 +532,7 @@ class Listener:
         if not text or self.HALLUCINATIONS.match(text):
             return
         cut = self._find_wake(text)
+        self._note(text, cut >= 0)
         if cut < 0:
             return
         rest = text[cut:].strip(" ,.!?")
@@ -506,6 +560,7 @@ class Listener:
                 chime("error")
             self.followup = False
             return
+        self._note(text, True)
         c = self._find_wake(text)
         if 0 <= c and c < 12:  # "Nova, ..." said after the chime anyway
             text = text[c:].strip(" ,.!?")

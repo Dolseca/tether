@@ -281,8 +281,10 @@ def _best_exe(folder: str, name: str, max_depth: int = 3, max_files: int = 4000)
     return best
 
 
-def _scan_drives(budget: float = 60.0) -> list:
-    """Game/program folders at the top of each drive (and one level into folders like D:\\Games)."""
+def _scan_drives(budget: float = 90.0) -> list:
+    """Game and program folders on every drive: the top of each drive, and inside folders that hold several
+    games (D:/Games, E:/Crack Games/Action, ...). The system drive's own programs come from the Start menu
+    and the installed-programs list instead."""
     end = time.time() + budget
     out = []
     for d in drives():
@@ -299,32 +301,139 @@ def _scan_drives(budget: float = 60.0) -> list:
                 return out
             low = e.name.lower()
             if low in SKIP_DIRS or low.startswith(("$", ".")) or SKIP_WORDS.search(e.name):
+                if not (low in ("program files", "program files (x86)") and not is_system):
+                    continue
+            if is_system and not re.search(r"games?|jeux|spiele|crack|repack|portable", low):
                 continue
-            if is_system and low not in ("games", "game", "my games", "jeux", "spiele"):
-                continue  # the system drive's programs are in the Start menu already
-            if re.fullmatch(r"(?:my )?games?|jeux|spiele|crack(?:ed)? games|repacks?|portable(?: apps)?|apps|software", low):
-                try:
-                    subs = [s for s in os.scandir(e.path) if s.is_dir(follow_symlinks=False)]
-                except OSError:
-                    subs = []
-                for s in subs:
-                    if not SKIP_WORDS.search(s.name):
-                        _add_folder(out, s.path, s.name, d)
-                continue
-            _add_folder(out, e.path, e.name, d)
+            _scan_folder(out, e.path, e.name, d, 0, end)
     return out
 
 
 PROJECT_MARKERS = (".git", "package.json", "pyproject.toml", "requirements.txt", ".venv", "Cargo.toml", "go.mod", ".sln")
+NOT_A_GAME_DIR = re.compile(r"^(bin|binaries|engine|tools?|redist|_?commonredist|data|content|x64|x86|win64|win32|"
+                            r"plugins|support|docs?|manual|extras?|dlc|mods?|saves?|logs?|cache|launcher|prereq.*|"
+                            r"directx|vcredist|.+\.app)$", re.I)
+
+
+def _top_exe(path: str) -> bool:
+    try:
+        return any(f.name.lower().endswith(".exe") and not BAD_EXE.search(f.name[:-4]) and f.is_file()
+                   for f in os.scandir(path))
+    except OSError:
+        return False
+
+
+def _scan_folder(out: list, path: str, folder: str, d: dict, depth: int, end: float):
+    """One folder: a game/program, or a folder of them (then each one inside is looked at)."""
+    if time.time() > end or any(os.path.exists(os.path.join(path, m)) for m in PROJECT_MARKERS):
+        return
+    low = folder.lower()
+    container = low in ("program files", "program files (x86)") or bool(
+        re.fullmatch(r"(?:my |all |pc |cracked? |installed )?(?:games?|jeux|spiele|crack(?:ed)? games|repacks?|"
+                     r"portable(?: apps)?|apps|software|programs)", low))
+    if not container and depth < 2 and not _top_exe(path):
+        try:
+            subs = [x for x in os.scandir(path) if x.is_dir(follow_symlinks=False)
+                    and not NOT_A_GAME_DIR.match(x.name) and not SKIP_WORDS.search(x.name)]
+        except OSError:
+            subs = []
+        if len(subs) >= 2:
+            with_games = 0
+            for x in subs[:40]:
+                if _top_exe(x.path) or _best_exe(x.path, clean_folder(x.name), max_depth=2, max_files=600):
+                    with_games += 1
+                    if with_games >= 2:
+                        container = True
+                        break
+    if container and depth < 3:
+        try:
+            subs = [x for x in os.scandir(path) if x.is_dir(follow_symlinks=False)]
+        except OSError:
+            return
+        for x in subs:
+            if not SKIP_WORDS.search(x.name) and not NOT_A_GAME_DIR.match(x.name):
+                _scan_folder(out, x.path, x.name, d, depth + 1, end)
+        return
+    _add_folder(out, path, folder, d)
 
 
 def _add_folder(out: list, path: str, folder: str, d: dict):
-    if any(os.path.exists(os.path.join(path, m)) for m in PROJECT_MARKERS):
-        return  # a code project, not a program
     name = clean_folder(folder)
     exe = _best_exe(path, name)
     if exe:
         out.append({"name": name, "kind": "exe", "exe": exe, "path": path, "drive": f"{d['letter']}: {d['label']}".strip()})
+
+
+NOT_AN_APP = re.compile(r"redistributable|runtime|driver|\bsdk\b|update for|hotfix|security update|visual c\+\+|"
+                        r"\.net (?:framework|desktop)|directx|vcredist|webview2|windows app runtime|microsoft edge update|"
+                        r"service pack|language pack|\bkb\d{6,}|uninstall|helper|redist|prerequisites?|physx|"
+                        r"vulkan|openal|bonjour|chipset|firmware|audio driver|realtek|intel\(r\)|amd software installer", re.I)
+
+
+CLI_TOOLS = re.compile(r"^(python|git|node\.?js|openjdk|java|microsoft build of openjdk|deno|ffmpeg|yt-dlp|claude code|"
+                       r"powershell|cmake|go programming|rust|ruby|perl|php|wsl|figma agent|tortoise)", re.I)
+CLI_EXES = {"git-cmd", "git-bash", "python", "pythonw", "java", "javaw", "node", "deno", "ffmpeg", "yt-dlp", "claude",
+            "jaccessinspector", "figma_agent", "pwsh", "cmake"}
+
+
+def _installed_programs() -> list:
+    """Everything in Settings > Apps > Installed apps (games installed by setup programs and repacks too)."""
+    import winreg
+    out = []
+    places = [(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+              (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+              (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall")]
+    for hive, sub in places:
+        try:
+            key = winreg.OpenKey(hive, sub)
+        except OSError:
+            continue
+        with key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                try:
+                    with winreg.OpenKey(key, winreg.EnumKey(key, i)) as e:
+                        def val(n, default=""):
+                            try:
+                                return winreg.QueryValueEx(e, n)[0]
+                            except OSError:
+                                return default
+                        name = str(val("DisplayName")).strip()
+                        if (not name or val("SystemComponent", 0) == 1 or val("ParentKeyName") or
+                                str(val("ReleaseType")).lower() in ("update", "hotfix", "security update") or NOT_AN_APP.search(name)):
+                            continue
+                        icon = str(val("DisplayIcon")).split(",")[0].strip().strip('"')
+                        loc = str(val("InstallLocation")).strip().strip('"')
+                except OSError:
+                    continue
+                exe = ""
+                if icon.lower().endswith(".exe") and os.path.isfile(icon) and not BAD_EXE.search(Path(icon).stem):
+                    exe = icon
+                elif loc and os.path.isdir(loc) and not os.path.normcase(loc).startswith(os.path.normcase(os.environ.get("WINDIR", r"C:\Windows"))):
+                    exe = _best_exe(loc, name, max_depth=2, max_files=1500)
+                low = exe.lower().replace("\\", "/")
+                if exe and (any(x in low for x in ("/winget/packages/", "/package cache/", "/jdk", "/nodejs/"))
+                            or CLI_TOOLS.search(name) or Path(exe).stem.lower() in CLI_EXES):
+                    continue
+                if exe:
+                    name = re.sub(r"\s+for\s+" + re.escape(os.environ.get("USERNAME", "~")) + r"$", "", name, flags=re.I)
+                    clean = re.sub(r"\s*(?:\(x64\)|\(x86\)|\(64-bit\)|\(32-bit\)|version\s[\d.]+|v?\d+(?:\.\d+){1,3}\w*)\s*$", "", name, flags=re.I).strip()
+                    out.append({"name": clean or name, "kind": "exe", "exe": exe, "path": os.path.dirname(exe)})
+    return out
+
+
+def _desktop_shortcuts() -> list:
+    """Shortcuts on the desktop (yours and the shared one): games often only have one of these."""
+    out = []
+    dirs = [Path.home() / "Desktop", Path.home() / "OneDrive" / "Desktop",
+            Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop"]
+    for d in dirs:
+        try:
+            for f in d.iterdir():
+                if f.suffix.lower() in (".lnk", ".url") and not BAD_EXE.search(f.stem):
+                    out.append({"name": re.sub(r"\s*-\s*shortcut$", "", f.stem, flags=re.I), "kind": "shortcut", "exe": str(f), "path": str(d)})
+        except OSError:
+            pass
+    return out
 
 
 def _load_learned() -> list:
@@ -345,7 +454,7 @@ def rebuild() -> list:
     try:
         t0 = time.time()
         apps = _load_learned()
-        for src in (_steam, _epic, _scan_drives, _start_menu):
+        for src in (_steam, _epic, _desktop_shortcuts, _scan_drives, _start_menu, _installed_programs):
             try:
                 apps += src()
             except Exception as e:
@@ -428,7 +537,7 @@ def find(name: str, drive: str = "", n: int = 1, min_score: float = 0.62):
         if root and not (a.get("exe") or a.get("path") or "").upper().startswith(root.upper()):
             continue
         s = score(q, a)
-        if a["kind"] in ("steam", "epic", "exe", "learned"):
+        if a["kind"] in GAME_KINDS:
             s += 0.02  # a game beats a same-named Start menu shortcut to its launcher
         ranked.append((s, a))
     ranked.sort(key=lambda x: x[0], reverse=True)
@@ -445,8 +554,13 @@ def find_or_rescan(name: str, drive: str = ""):
     return a
 
 
+GAME_KINDS = ("steam", "epic", "exe", "learned", "shortcut")
+
+
 def launch(a: dict) -> None:
-    if a["kind"] == "start":
+    if a["kind"] == "shortcut":
+        os.startfile(a["exe"])
+    elif a["kind"] == "start":
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{a['id']}"])
     elif a["kind"] == "steam":
         os.startfile(f"steam://rungameid/{a['id']}")
@@ -499,6 +613,22 @@ def learn(path: str, name: str = "") -> dict:
 # ------------------------------------------------------------------ drive search
 SEARCH_SKIP = {"windows", "$recycle.bin", "system volume information", "windowsapps", "wpsystem", "node_modules",
                ".git", "__pycache__", "winsxs", "recovery", "config.msi", "$windows.~bt"}
+
+
+def process_names(a: dict) -> list:
+    """The .exe names an app or game runs as, for closing it ("close rdr2")."""
+    names = set()
+    if a.get("exe", "").lower().endswith(".exe"):
+        names.add(os.path.basename(a["exe"]).lower())
+    folder = a.get("path") or ""
+    if a["kind"] in ("steam", "epic", "exe", "learned") and os.path.isdir(folder):
+        for dirpath, dirnames, filenames in os.walk(folder):
+            if dirpath.count(os.sep) - folder.count(os.sep) > 3:
+                dirnames[:] = []
+            names |= {f.lower() for f in filenames if f.lower().endswith(".exe") and not BAD_EXE.search(f[:-4])}
+            if len(names) > 30:
+                break
+    return sorted(names)
 
 
 def search(query: str, root: str = "", kind: str = "any", limit: int = 25, budget: float = 15.0) -> dict:

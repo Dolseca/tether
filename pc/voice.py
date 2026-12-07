@@ -38,11 +38,35 @@ VOICES = [
 VOICE_IDS = {v["id"] for v in VOICES}
 
 
+_PATH = re.compile(r"\b([A-Za-z]):[\\/]((?:[^\\/\n\"<>|*?]+[\\/])*)([^\s\\/\"<>|*?]*)")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
+
+
+def _say_path(m) -> str:
+    """E:\\Crack Games\\RDR2\\RDR2.exe -> "RDR2", E:\\ -> "drive E"."""
+    last = m[3]
+    if not last:
+        parts = [p for p in re.split(r"[\\/]", m[2]) if p]
+        last = parts[-1] if parts else ""
+    if not last:
+        return f"drive {m[1].upper()}"
+    return re.sub(r"\.(?:exe|lnk|url|bat|cmd|msi)$", "", last, flags=re.I)
+
+
 def clean_for_speech(text: str) -> str:
-    """Strip markdown and links so the voice doesn't read symbols aloud."""
+    """Make written text sound right when spoken: no markdown, links, paths, emojis or symbols."""
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"https?://\S+", "the link", text)
+    text = _PATH.sub(_say_path, text)
+    text = re.sub(r"\b(on|in|from|to|drive) ([C-Z]):(?![\\/\w])", r"\1 drive \2", text)
+    text = re.sub(r"\b([\w-]+)\.(?:exe|lnk)\b", r"\1", text, flags=re.I)
+    text = re.sub(r"\b([Dd])rive drive\b", r"\1rive", text)
+    text = _EMOJI.sub("", text)
+    text = re.sub(r"\n\s*(?:[-*\u2022]|\d+[.)])\s+", ", ", text)    # list items -> "a, b, c"
+    text = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", "", text)
+    text = re.sub(r"(?<=\w)_(?=\w)", " ", text)                    # snake_case -> words
+    text = text.replace(" & ", " and ").replace("->", " to ").replace("\u2192", " to ")
     text = re.sub(r"[*_`#>|~]+", "", text)
     return re.sub(r"\s+", " ", text).strip()[:1500]
 

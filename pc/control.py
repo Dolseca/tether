@@ -260,6 +260,18 @@ def close_app(name: str) -> list:
                 ended.add(pname)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
+    if not ended:  # "close rdr2": find the game, then the programs it runs as
+        import apps
+        app = apps.find(name)
+        exes = set(apps.process_names(app)) if app else set()
+        for p in psutil.process_iter(["name"]):
+            pname = (p.info["name"] or "")
+            if pname.lower() in exes and pname.lower() not in PROTECTED:
+                try:
+                    p.terminate()
+                    ended.add(pname)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
     return sorted(ended)
 
 
