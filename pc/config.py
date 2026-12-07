@@ -74,6 +74,26 @@ DEFAULTS = {
         # Things she tells you about without being asked.
         "alerts": {"battery": True, "disk": True, "cpu": True, "downloads": True},
         "downloads_dir": "",        # folder watched for finished downloads; empty = your Downloads
+        # The phone: its speech is heard by the PC's Whisper (much better than the phone's own, and Arabic too)
+        "hear_on_pc": True,
+        # Phone notifications on the PC (needs the phone link on). phone_apps: the apps whose notifications the
+        # phone sends (package names; None = messaging apps until you pick). phone_alerts: "all" pops them up on the
+        # PC, "off" doesn't ("messages" is the old name for "all"). announce_phone: also say them out loud.
+        # phone_calls: say who's calling, and let you decline or answer from the PC.
+        "phone_apps": None,
+        "phone_alerts": "all",
+        "announce_phone": False,
+        "phone_calls": True,
+        # Gaming: while a game is in front, hold alerts and phone pop-ups until you stop (calls and your reminders
+        # still come through) and free the AI's memory for the game. game_dnd: phone on Do Not Disturb while you
+        # play. game_power: Windows' High performance power plan while you play.
+        "game_mode": True,
+        "game_dnd": False,
+        "game_power": False,
+        # Light mode: one AI process kept ready instead of two, speech models freed when not used for a while.
+        "light_mode": True,
+        # Remember which apps you use and for how long (kept on this PC only), for "what did I do today?".
+        "activity": True,
     },
     # Updates from GitHub releases. With auto_install, Tether updates itself when nothing is running
     # (your settings and data are kept). A git clone updates with "git pull" instead.

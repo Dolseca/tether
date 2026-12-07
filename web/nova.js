@@ -37,6 +37,10 @@ function novaRender() {
   renderLists();
   renderNovaSettings();
   renderMemory();
+  renderLearned();
+  renderPhone();
+  renderGame();
+  renderDay();
   renderRoutines();
   if (!state.nova.ai) setCaption(`Claude Code isn't installed on the PC, so ${novaName()} only knows instant commands.`);
   if (MINI && QS.get("listen") === "1" && !novaRender.listened) { novaRender.listened = true; setTimeout(startListening, 250); }
@@ -56,7 +60,8 @@ function bubble(m) {
   const who = m.role === "nova"
     ? el("div", { class: "who" }, el("b", {}, novaName()), tag,
         el("button", { class: "replay", "aria-label": "Say it again", onclick: () => { unlockAudio(); speak(m.text, true); } }, "↻"))
-    : el("div", { class: "who" }, m.device === "pc" ? "You · PC" : "You · phone");
+    : el("div", { class: "who" }, m.device === "pc" ? "You · PC" : "You · phone",
+        MINI ? null : el("button", { class: "fix", title: "She got a word wrong? Fix it and she learns it", onclick: (e) => fixBubble(e.target.closest("li"), m) }, "Fix"));
   const tools = m.steps && m.steps.length ? el("div", { class: "tools" }, m.steps.map(s => el("span", {}, s))) : null;
   return el("li", { class: "bubble " + (m.role === "nova" ? "nova" : "user"), dir: "auto" }, who, el("span", { class: "txt", dir: "auto" }, m.text), tools);
 }
@@ -142,6 +147,16 @@ function renderNovaSettings() {
   setField("#aWakePc", "checked", !!ls.wake);
   setField("#aListenModel", "value", ls.model || "small");
   setField("#aFollow", "checked", ls.follow_up !== false);
+  setField("#aHearPc", "checked", a.hear_on_pc !== false);
+  $("#aHearPcWrap").classList.toggle("hidden", !(window.TetherAndroid && typeof window.TetherAndroid.record === "function"));
+  setField("#aPhoneAlerts", "checked", a.phone_alerts !== "off");
+  setField("#aCalls", "checked", a.phone_calls !== false);
+  setField("#aGame", "checked", a.game_mode !== false);
+  setField("#aGameDnd", "checked", !!a.game_dnd);
+  setField("#aGamePower", "checked", !!a.game_power);
+  setField("#aLight", "checked", a.light_mode !== false);
+  setField("#aActivity", "checked", a.activity !== false);
+  setField("#aAnnPhone", "checked", !!a.announce_phone);
   $$(".nova-name").forEach(n => { n.textContent = novaName(); });
   renderListenHint();
   setField("#aBrief", "value", a.briefing_time || "");
@@ -157,7 +172,8 @@ function renderNovaSettings() {
   setField("#wakeWord", "checked", !!ls.wake);
   wakeWanted = false;
   // the PC hears both languages by itself; other devices pick one with the عربي switch
-  $("#arWrap").classList.toggle("hidden", NOVA_DEVICE === "pc" || (a.language || "auto") !== "auto");
+  // the phone's own recogniser needs telling which language; the PC's Whisper works it out by itself
+  $("#arWrap").classList.toggle("hidden", NOVA_DEVICE === "pc" || (a.language || "auto") !== "auto" || hearOnPC());
   $("#arMic").checked = store.get("arMic", false);
 }
 
@@ -168,11 +184,20 @@ function renderListenHint() {
   else if (l.state === "loading") t = (l.detail || "Loading the speech model") + "…";
   else if (l.state === "error") { t = l.detail || "The speech engine stopped."; cls = "bad"; }
   else if (l.state === "wake") { t = `Listening. Say “Hey ${novaName()}, …” any time.`; cls = "on"; }
+  else if (l.state === "dictating") { t = l.detail || "Dictating."; cls = "on"; }
   else if (["listening", "hearing", "thinking"].includes(l.state)) { t = l.detail || "Listening…"; cls = "on"; }
   else t = (ls.wake ? "Starting…" : "Off. The keyboard shortcut and the mic button still work.")
     + (l.installed ? "" : " The first time, it downloads the speech engine (about 350 MB in all).");
+  const turbo = (ls.model || "small") === "turbo";
+  if (turbo && l.using && ["wake", "listening", "hearing", "thinking"].includes(l.state)) t += ` (on the ${l.using})`;
   const h = $("#aListenHint");
   h.textContent = t; h.className = "listen-status " + cls;
+  // an NVIDIA card makes her hear much better: offer it once the speech engine is in
+  $("#aGpu").classList.toggle("hidden", !(l.gpu && (!turbo || l.gpu_error)));
+  $("#aGpuText").textContent = turbo && l.gpu_error
+    ? `The graphics card didn't start (${l.gpu_error}), so she hears with the processor for now. Updating the NVIDIA driver usually fixes it.`
+    : "Let her hear with it: much better at names, accents, Arabic and mixed speech, and quicker. The first time it downloads about 2 GB (NVIDIA's maths library and the speech model).";
+  $("#aGpuBtn").classList.toggle("hidden", turbo);
   const devs = l.devices || [], mic = $("#aMic");
   if (mic !== document.activeElement) {
     mic.replaceChildren(el("option", { value: "" }, "Windows default microphone"), ...devs.map(d => el("option", { value: d }, d)));
@@ -195,14 +220,22 @@ function renderRoutines() {
     const trig = el("input", { value: (r.triggers || []).join(", "), placeholder: "Also starts with… (comma separated)", "aria-label": "Trigger phrases" });
     const steps = el("textarea", { rows: Math.min(8, Math.max(3, r.steps.length + 1)), "aria-label": "Steps" });
     steps.value = r.steps.join("\n");
-    name.oninput = () => { r.name = name.value; };
+    const at = el("input", { type: "time", value: r.at || "", "aria-label": "Start by itself at" });
+    const days = el("select", { "aria-label": "Which days" }, ...[["daily", "every day"], ["weekdays", "weekdays"], ["weekends", "weekends"]]
+      .map(([v, l]) => el("option", { value: v }, l)));
+    days.value = r.days || "daily";
+    const app = el("input", { value: r.app || "", placeholder: "When this app or game opens", "aria-label": "Start when this app opens", autocomplete: "off" });
+    at.oninput = () => { r.at = at.value; };
+    days.onchange = () => { r.days = days.value; };
+    app.oninput = () => { r.app = app.value.trim(); };
+    const auto = el("div", { class: "auto-row" }, el("span", { class: "hint" }, "Starts by itself:"), at, days, app);
     trig.oninput = () => { r.triggers = trig.value.split(",").map(s => s.trim()).filter(Boolean); };
     steps.oninput = () => { r.steps = steps.value.split("\n").map(s => s.trim()).filter(Boolean); };
     return el("div", { class: "routine" },
       el("div", { class: "row" }, name,
         el("button", { class: "btn small", onclick: () => { unlockAudio(); ask(r.name); } }, "Run"),
         el("button", { class: "btn small danger", "aria-label": "Delete routine", onclick: () => { routinesDraft.splice(i, 1); state.nova.routines = routinesDraft; routinesDraft = null; saveRoutines(); } }, "✕")),
-      trig, steps);
+      trig, steps, auto);
   }));
 }
 function saveRoutines() {
@@ -243,7 +276,9 @@ function novaOnMessage(m) {
       state.nova.listen = m.listen;
       renderListenHint();
       if (MINI) break;
-      if (["listening", "hearing"].includes(m.listen.state)) {
+      if (m.listen.state === "dictating") {
+        pcHearing = true; setState("listening"); setCaption("Dictating: say “stop dictation” when you're done");
+      } else if (["listening", "hearing"].includes(m.listen.state)) {
         pcHearing = true; setState("listening"); setCaption(m.listen.detail || "Listening…");
       } else if (pcHearing) {
         pcHearing = false;
@@ -302,6 +337,10 @@ function novaOnMessage(m) {
     case "lists": state.nova.lists = m.lists; renderLists(); break;
     case "routines": state.nova.routines = m.routines; routinesDraft = null; renderRoutines(); break;
     case "memory": state.nova.memory = m.memory; renderMemory(); break;
+    case "learned": state.nova.learned = m.learned; renderLearned(); break;
+    case "phone": state.phone = m.phone; renderPhone(); break;
+    case "game": state.nova.game = m.game; renderGame(); break;
+    case "activity": state.activity = m.activity; renderDay(); break;
   }
 }
 
@@ -316,14 +355,235 @@ function setState(s) {
   if (s === "idle") scheduleWake(); else stopWake();
 }
 
+/* ------------------------------------------------------------ what she learned */
+function renderLearned() {
+  const L = state.nova.learned || { words: [], fixes: [], habits: 0, suggestions: [] };
+  // "For you": what you usually ask for around this time, first in the quick buttons
+  const chips = $("#novaChips");
+  chips.querySelectorAll(".foryou").forEach(b => b.remove());
+  const fixed = new Set($$("#novaChips [data-say]").map(b => b.dataset.say.toLowerCase()));
+  const sugg = (L.suggestions || []).filter(s => !fixed.has(s.command)).slice(0, 3);
+  chips.prepend(...sugg.map(s => el("button", { class: "foryou", "data-say": s.command, title: `You often ask this around now (${s.count}×)` }, s.label)));
+  if (MINI) return;
+  const words = L.words || [];
+  $("#lnWords").replaceChildren(...words.slice().reverse().map(w => el("span", { dir: "auto" }, w,
+    el("button", { "aria-label": "Remove " + w, onclick: () => learnOp({ op: "remove_word", word: w }) }, "✕"))));
+  const fixes = L.fixes || [];
+  $("#lnFixes").replaceChildren(...fixes.slice().reverse().map(f => el("li", { class: "item" },
+    el("span", { class: "fix-pair", dir: "ltr" }, el("s", { dir: "auto" }, f.heard), "→", el("b", { dir: "auto" }, f.meant)),
+    el("button", { class: "btn small", "aria-label": "Forget this fix", onclick: () => learnOp({ op: "remove_fix", heard: f.heard }) }, "✕"))));
+  $("#lnHabits").textContent = L.habits
+    ? `She has noted ${L.habits} things you asked for, so the quick buttons offer what you usually do at this time.`
+    : "Nothing yet. Use her for a few days and the quick buttons start offering what you usually ask for at that time.";
+  $("#lnForget").classList.toggle("hidden", !L.habits);
+}
+async function learnOp(body, msg) {
+  const r = await guard(() => post("/api/learn", body), msg);
+  if (r && r.summary) { state.nova.learned = r.summary; renderLearned(); }
+  return r;
+}
+$("#lnWordForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const w = $("#lnWord").value.trim(); if (!w) return;
+  learnOp({ op: "add_word", word: w }, `She'll listen for “${w}”`).then(r => { if (r) $("#lnWord").value = ""; });
+});
+$("#lnFixForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const h = $("#lnHeard").value.trim(), m = $("#lnMeant").value.trim(); if (!h || !m) return;
+  learnOp({ op: "add_fix", heard: h, meant: m }, "Learned").then(r => { if (r) { $("#lnHeard").value = ""; $("#lnMeant").value = ""; } });
+});
+$("#lnForget").addEventListener("click", () => {
+  if (confirm("Forget your habits? The quick buttons stop suggesting things until she learns them again.")) learnOp({ op: "forget_habits" }, "Habits forgotten");
+});
+
+// "Fix" under something you said: correct the words, she learns what she misheard and does what you meant
+function fixBubble(li, m) {
+  if (!li || li.querySelector(".fixbox")) return;
+  const input = el("input", { value: m.text, dir: "auto", "aria-label": "What you said" });
+  const box = el("form", { class: "fixbox" }, input, el("button", { class: "btn small primary" }, "Fix"),
+    el("button", { type: "button", class: "btn small", onclick: () => box.remove() }, "✕"));
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const after = input.value.trim(); box.remove();
+    if (!after || after === m.text) return;
+    const r = await guard(() => post("/api/learn", { op: "fix_message", before: m.text, after }));
+    if (!r) return;
+    if (r.summary) { state.nova.learned = r.summary; renderLearned(); }
+    toast(r.learned && r.learned.length ? "Learned: " + r.learned.map(p => `${p.heard} → ${p.meant}`).join(", ") : "Asking again");
+    unlockAudio(); ask(after);
+  });
+  li.append(box); input.focus(); input.select();
+}
+
+/* ------------------------------------------------------------ your phone (Sync tab) and the phone link (Settings) */
+const IN_PHONE_APP = !!(window.TetherAndroid && typeof window.TetherAndroid.linkState === "function");
+function renderPhone() {
+  if (MINI) return;
+  // inside the phone app: is the link on? (Settings)
+  $("#plSetup").classList.toggle("hidden", !IN_PHONE_APP);
+  if (IN_PHONE_APP) {
+    let ls = {}; try { ls = JSON.parse(window.TetherAndroid.linkState() || "{}"); } catch {}
+    const st = $("#plState");
+    st.textContent = !ls.enabled ? "Off. Turn on notification access for Tether to link this phone to the PC."
+      : ls.connected ? "On. The PC can see your notifications and reach this phone." : "On, connecting to the PC…";
+    st.className = "listen-status " + (ls.enabled && ls.connected ? "on" : "");
+    $("#plOpen").textContent = ls.enabled ? "Notification access settings" : "Turn on notification access";
+    $("#plOpen").classList.toggle("primary", !ls.enabled);
+  }
+  renderPhoneApps();
+  // on the PC (or any other device): the phone, its notifications and controls
+  const box = $("#phoneBox");
+  box.classList.toggle("hidden", IN_PHONE_APP);
+  if (IN_PHONE_APP) return;
+  const P = state.phone || { online: false, status: {}, notifs: [] }, st = P.status || {};
+  const seen = !!st.t;
+  const call = P.call || {};
+  $("#callBox").classList.toggle("hidden", !call.key);
+  $("#callWho").textContent = call.who || "";
+  $("#phoneOnline").textContent = P.online ? "Linked" : seen ? "Not reachable" : "Not linked";
+  $("#phoneOnline").classList.toggle("on", !!P.online);
+  const parts = [];
+  if (typeof st.battery === "number") parts.push(el("span", { class: st.battery <= 15 && !st.charging ? "low" : "" }, `Battery ${st.battery}%${st.charging ? " · charging" : ""}`));
+  if (st.ringer) parts.push(el("span", {}, { normal: "Ringer on", vibrate: "Vibrate", silent: "Silent" }[st.ringer] || st.ringer));
+  if (st.dnd) parts.push(el("span", {}, "Do not disturb"));
+  if (seen && !P.online) parts.push(el("span", { class: "muted" }, "last seen " + ago(st.t)));
+  $("#phoneStat").replaceChildren(...parts);
+  $("#phoneStat").classList.toggle("hidden", !parts.length);
+  $$("#phoneBtns [data-mode]").forEach(b => b.setAttribute("aria-pressed", String(st.ringer === b.dataset.mode)));
+  $("#phoneDnd").setAttribute("aria-pressed", String(!!st.dnd));
+  $$("#phoneBtns button").forEach(b => { b.disabled = !P.online; });
+  $("#phoneHint").textContent = seen ? (P.online ? "" : "The phone hasn't checked in for a minute. It may be off, asleep without internet, or the link was turned off.")
+    : "Open the Tether app on your phone, go to Settings → Phone link and turn on notification access. Then your messages show up here and you can reply from the PC.";
+  const list = $("#phoneNotifs");
+  if (list.contains(document.activeElement)) return;   // don't wipe a reply you're typing
+  list.replaceChildren(...(P.notifs || []).slice(0, 15).map(phoneNotif));
+}
+function phoneNotif(n) {
+  const acts = el("div", { class: "n-acts" });
+  const li = el("li", { class: "item" },
+    el("div", { class: "n-head" }, el("span", {}, n.app), el("b", { dir: "auto" }, n.title), el("span", {}, ago(n.t))),
+    acts, el("div", { class: "n-text", dir: "auto" }, n.text));
+  if (n.reply) acts.append(el("button", { class: "btn small", onclick: () => {
+    if (li.querySelector("form")) return;
+    const input = el("input", { placeholder: `Reply to ${n.title || n.app}…`, dir: "auto", autocomplete: "off" });
+    const f = el("form", { class: "row" }, input, el("button", { class: "btn small primary" }, "Send"));
+    f.addEventListener("submit", (e) => {
+      e.preventDefault(); const text = input.value.trim(); if (!text) return;
+      guard(() => post("/api/phone/cmd", { op: "reply", key: n.key, text }), "Reply sent").then(r => { if (r) f.remove(); });
+    });
+    li.append(f); input.focus();
+  } }, "Reply"));
+  acts.append(el("button", { class: "btn small", "aria-label": "Dismiss on the phone", onclick: () => {
+    li.remove(); guard(() => post("/api/phone/cmd", { op: "dismiss", key: n.key }));
+  } }, "✕"));
+  return li;
+}
+$("#phoneBtns").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ph]"); if (!b) return;
+  const op = b.dataset.ph, st = (state.phone || {}).status || {};
+  if (op === "ringer") return guard(() => post("/api/phone/cmd", { op, mode: b.dataset.mode }), "Sent to the phone");
+  if (op === "dnd") return guard(() => post("/api/phone/cmd", { op, on: !st.dnd }), st.dnd ? "Do not disturb off" : "Do not disturb on");
+  if (op === "ring") {
+    if (b.dataset.ringing) { delete b.dataset.ringing; b.textContent = "Find it"; return guard(() => post("/api/phone/cmd", { op: "stop_ring" }), "Stopped"); }
+    b.dataset.ringing = "1"; b.textContent = "Stop ringing";
+    setTimeout(() => { delete b.dataset.ringing; b.textContent = "Find it"; }, 30000);
+    return guard(() => post("/api/phone/cmd", { op }), "Your phone is ringing");
+  }
+  if (op === "open") {
+    const url = prompt("Link to open on the phone:", "https://");
+    if (url && /^https?:\/\/\S+\.\S+/.test(url.trim())) guard(() => post("/api/phone/cmd", { op, url: url.trim() }), "Sent: tap the notification on the phone");
+  }
+});
+$("#callDecline").addEventListener("click", () => guard(() => post("/api/phone/cmd", { op: "call", action: "decline" }), "Declined"));
+$("#callAnswer").addEventListener("click", () => guard(() => post("/api/phone/cmd", { op: "call", action: "answer" }), "Answered on your phone"));
+
+// Which phone apps she reads (Settings > Phone link). Until you pick, it's the messaging apps.
+const MSG_APP = /whatsapp|telegram|messag|messenger|signal|sms|mms|discord|instagram|snapchat|viber|slack|teams|thoughtcrime/i;
+let paAll = false;
+function pickedApps() {
+  const p = nset().phone_apps;
+  if (Array.isArray(p)) return new Set(p);
+  return new Set(((state.phone || {}).apps || []).filter(a => MSG_APP.test(a.pkg)).map(a => a.pkg));
+}
+function renderPhoneApps() {
+  const list = $("#paList");
+  if (MINI) return;
+  const apps = ((state.phone || {}).apps || []).slice(), picked = pickedApps();
+  for (const pkg of picked) if (!apps.some(a => a.pkg === pkg)) apps.push({ pkg, app: pkg.split(".").pop() });
+  $("#paHint").textContent = apps.length
+    ? `${picked.size} app${picked.size === 1 ? "" : "s"} picked. Only these apps' notifications go to the PC: she can read them, tell you, and reply where the app allows it.`
+    : "Turn on the phone link in the Tether phone app (Settings, Phone link) and your phone's apps show up here to pick from.";
+  if (list.contains(document.activeElement)) return;   // you're ticking boxes: don't move them under your finger
+  const q = $("#paSearch").value.trim().toLowerCase();
+  let shown = apps.filter(a => q ? (a.app + " " + a.pkg).toLowerCase().includes(q) : (paAll || picked.has(a.pkg) || MSG_APP.test(a.pkg)));
+  shown.sort((x, y) => (picked.has(y.pkg) - picked.has(x.pkg)) || x.app.localeCompare(y.app));
+  list.replaceChildren(...shown.map(a => {
+    const box = el("input", { type: "checkbox", checked: picked.has(a.pkg), "aria-label": a.app });
+    box.addEventListener("change", () => {
+      const now = pickedApps();
+      if (box.checked) now.add(a.pkg); else now.delete(a.pkg);
+      guard(() => post("/api/nova/settings", { phone_apps: [...now] }), box.checked ? `She'll read ${a.app}` : `${a.app} stays on the phone`);
+    });
+    return el("li", {}, el("label", { class: "check" }, box, el("span", { dir: "auto" }, a.app)));
+  }));
+  $("#paSearch").classList.toggle("hidden", apps.length < 12);
+  $("#paMore").classList.toggle("hidden", !apps.length || !!q);
+  $("#paMore").textContent = paAll ? "Show picked apps only" : `Show all ${apps.length} apps`;
+}
+$("#paSearch").addEventListener("input", renderPhoneApps);
+$("#paMore").addEventListener("click", () => { paAll = !paAll; renderPhoneApps(); });
+
+/* ------------------------------------------------------------ game mode chip, your day (PC tab) */
+function renderGame() {
+  const g = (state.nova || {}).game || {};
+  $("#gameChip").classList.toggle("hidden", !(g.name || g.since));
+  $("#gameChipText").textContent = g.name ? "· " + g.name : "";
+  $("#gameChip").title = g.name ? `Game mode: ${g.name}. Alerts wait until you stop playing.` : "";
+}
+function fmtMin(secs) {
+  const m = Math.round(secs / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
+function renderDay() {
+  if (MINI) return;
+  const d = state.activity || { total: 0, apps: [], games: [] };
+  const games = new Set((d.games || []).map(g => g[0]));
+  const max = Math.max(1, ...(d.apps || []).map(a => a[1]));
+  $("#dayTotal").textContent = d.total
+    ? `${fmtMin(d.total)} at the PC today${d.first ? ", since " + d.first : ""}` + (d.playing && d.playing.name ? ` · playing ${d.playing.name}` : "")
+    : (nset().activity === false ? "Off in Settings (Gaming and speed)." : "Nothing yet today. It counts the app in front while you're at the PC.");
+  $("#dayApps").replaceChildren(...(d.apps || []).map(([name, secs]) => el("li", { class: games.has(name) ? "game" : "" },
+    el("span", { class: "n", dir: "auto" }, name), el("span", { class: "v" }, fmtMin(secs)),
+    el("i", { style: `width:${Math.max(2, Math.round(secs / max * 100))}%` }))));
+  $("#dayForget").classList.toggle("hidden", !d.total);
+}
+$("#dayForget").addEventListener("click", () => {
+  if (confirm("Forget which apps you used (the last 14 days)?")) guard(() => api("/api/activity", { method: "DELETE" }), "Forgotten");
+});
+
+$("#aGpuBtn").addEventListener("click", () => guard(() => post("/api/nova/settings", { listen_model: "turbo" }), "Getting the graphics card ready…"));
+$("#plOpen").addEventListener("click", () => { if (IN_PHONE_APP) window.TetherAndroid.openLinkSettings(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && IN_PHONE_APP && state) renderPhone(); });
+
+/* ------------------------------------------------------------ hearing on the PC (inside the phone app) */
+function hearOnPC() {
+  const n = state.nova || {};
+  return !!(window.TetherAndroid && typeof window.TetherAndroid.record === "function"
+    && (n.settings || {}).hear_on_pc !== false && (n.listen || {}).installed);
+}
+window.__tetherHearOnPC = hearOnPC;
+window.__tetherHearing = () => { setCaption("Hearing it on your PC…"); $("#novaSteps").textContent = ""; };
+window.__tetherLevel = (v) => { micLevel = Math.max(micLevel * 0.6, +v || 0); micLevelAt = performance.now(); };
+let micLevel = 0, micLevelAt = 0;
+
 /* ------------------------------------------------------------ asking */
-async function ask(text) {
+async function ask(text, spoken = false) {
   text = text.trim(); if (!text) return;
   stopSpeaking();
   setCaption("“" + text + "”");
   awaiting = true;
   setState("thinking"); $("#novaSteps").textContent = "Thinking";
-  try { await post("/api/nova", { text, device: NOVA_DEVICE, origin: NOVA_ORIGIN, speak: SERVER_VOICE ? "pc" : "" }); }
+  try { await post("/api/nova", { text, device: NOVA_DEVICE, origin: NOVA_ORIGIN, speak: SERVER_VOICE ? "pc" : "", spoken }); }
   catch (e) { awaiting = false; setState("idle"); $("#novaSteps").textContent = ""; toast(e.message, true); }
 }
 
@@ -331,7 +591,10 @@ $("#novaForm").addEventListener("submit", (e) => {
   e.preventDefault(); unlockAudio();
   const t = $("#novaInput").value; $("#novaInput").value = ""; ask(t);
 });
-$$("#novaChips [data-say]").forEach(b => b.addEventListener("click", () => { unlockAudio(); ask(b.dataset.say); }));
+$("#novaChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-say]"); if (!b) return;
+  unlockAudio(); ask(b.dataset.say);
+});
 $("#arMic").addEventListener("change", (e) => { store.set("arMic", e.target.checked); toast(e.target.checked ? "اتكلم عربي، سامعاك" : "Listening in English"); });
 $("#speakHere").addEventListener("change", (e) => { store.set("speakHere", e.target.checked); if (!e.target.checked) stopSpeaking(); });
 $("#convMode").addEventListener("change", (e) => {
@@ -372,10 +635,12 @@ function startListening() {
       let interim = "", final = "";
       for (const r of e.results) (r.isFinal ? (final += r[0].transcript) : (interim += r[0].transcript));
       setCaption("“" + (final || interim) + "”");
-      if (final && !heardFinal) { heardFinal = true; recog.stop(); ask(final); }
+      if (final && !heardFinal) { heardFinal = true; recog.stop(); ask(final, true); }
     };
     recog.onerror = (e) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") toast("Microphone blocked. Allow it in the browser's site settings.", true);
+      else if (e.error === "no-match") setCaption("I didn't catch that. Try again?");
+      else if (e.error === "network") toast("Couldn't reach your PC to hear that.", true);
       else if (e.error !== "no-speech" && e.error !== "aborted") toast("Voice input: " + e.error, true);
     };
     recog.onend = () => { recog = null; if (novaState === "listening") { setState("idle"); if (!heardFinal) setCaption("Tap the orb and talk"); } };
@@ -410,7 +675,7 @@ function startWake() {
         if (!r.isFinal) { $("#novaSteps").textContent = "…"; continue; }
         const cmd = r[0].transcript.slice(at + name.length).replace(/^[\s,.!?]+/, "").trim();
         chime();
-        if (cmd.length > 2) { w.onend = () => { wake = null; ask(cmd); }; try { w.abort(); } catch {} }
+        if (cmd.length > 2) { w.onend = () => { wake = null; ask(cmd, true); }; try { w.abort(); } catch {} }
         else { pendingListen = true; try { w.abort(); } catch {} }
         return;
       }
@@ -551,6 +816,7 @@ function settingValue(f) {
   if (key === "alerts") return { battery: $("#alBattery").checked, disk: $("#alDisk").checked, cpu: $("#alCpu").checked, downloads: $("#alDownloads").checked };
   if (key === "rate") return signed(f.value, "%");
   if (key === "pitch") return signed(f.value, "Hz");
+  if (key === "phone_alerts") return f.checked ? "all" : "off";
   return f.type === "checkbox" ? f.checked : f.value;
 }
 const SAVED_MSG = { listen_wake: (v) => v ? `Say “Hey ${novaName()}” any time` : `“Hey ${novaName()}” off`, listen_device: () => "Microphone changed" };
@@ -609,6 +875,7 @@ function hudStats(s) {
   lastStats = s;
   if ($("#hud").classList.contains("hidden")) return;
   const g = [gauge("CPU", s.cpu), gauge("Memory", s.ram)];
+  if (s.gpu) g.push(gauge(`GPU ${s.gpu.temp}°`, s.gpu.load));
   if (s.disk != null) g.push(gauge("Disk", s.disk));
   if (s.battery) g.push(gauge(s.battery.plugged ? "Battery ⚡" : "Battery", s.battery.percent));
   const up = Math.floor(s.uptime / 3600);
@@ -646,12 +913,27 @@ function sizeOrb() {
   return orb.width;
 }
 
+// Light on the battery: colours are read once (not every frame), and while she's idle the orb draws 12 times a
+// second instead of 60 (with reduced motion: not at all until something happens).
+let orbColors = null, orbColorsAt = 0, orbLastDraw = 0;
+function colors(now) {
+  if (!orbColors || now - orbColorsAt > 3000) {
+    const cs = getComputedStyle(document.documentElement);
+    orbColors = { A: cs.getPropertyValue("--accent").trim() || "#ff6b2b", P: cs.getPropertyValue("--panel-2").trim() || "#232323",
+      M: cs.getPropertyValue("--muted").trim() || "#9a9a9a" };
+    orbColorsAt = now;
+  }
+  return orbColors;
+}
 function drawOrb(now) {
   if (!orbRunning) return;
+  if (novaState === "idle" && Math.abs(level - 0.06) < 0.05) {
+    if (now - orbLastDraw < (reduceMotion ? 1e9 : 83)) { requestAnimationFrame(drawOrb); return; }
+  }
+  orbLastDraw = now;
   const W = sizeOrb(), c = W / 2, R = W * 0.27;
   const t = (now - t0) / 1000;
-  const cs = getComputedStyle(document.documentElement);
-  const A = cs.getPropertyValue("--accent").trim() || "#ff6b2b";
+  const { A, P, M } = colors(now);
   let target = 0.06 + 0.04 * Math.sin(t * 1.6);
   const live = novaState === "speaking" && analyser && speaking && audioEl && !audioEl.paused;
   if (live) {
@@ -659,13 +941,12 @@ function drawOrb(now) {
     let sum = 0; for (let i = 2; i < 40; i++) sum += freq[i];
     target = Math.min(1, sum / (38 * 160));
   } else if (novaState === "speaking") target = 0.35 + 0.25 * Math.abs(Math.sin(t * 7)) * (0.6 + 0.4 * Math.sin(t * 2.3));
+  else if (novaState === "listening" && now - micLevelAt < 300) target = 0.15 + Math.min(0.85, micLevel * 2.2);   // your voice, live
   else if (novaState === "listening") target = 0.25 + 0.15 * Math.sin(t * 5);
   else if (novaState === "thinking") target = 0.18;
   level += (target - level) * 0.2;
 
   octx.clearRect(0, 0, W, W);
-  const P = cs.getPropertyValue("--panel-2").trim() || "#232323";
-  const M = cs.getPropertyValue("--muted").trim() || "#9a9a9a";
   const active = novaState !== "idle";
   // a plain disc with a solid dot that grows with her voice
   octx.fillStyle = P;
@@ -681,6 +962,7 @@ function drawOrb(now) {
     let amp, alpha = 0.9, color = A;
     if (live) amp = (freq[(i % 36) + 2] || 0) / 255;
     else if (novaState === "speaking") amp = 0.35 + 0.35 * Math.abs(Math.sin(i * 0.7 + t * 9));
+    else if (novaState === "listening" && now - micLevelAt < 300) amp = 0.12 + level * (0.6 + 0.4 * Math.sin(i * 0.9 + t * 8));
     else if (novaState === "listening") amp = 0.3 + 0.25 * Math.sin(i * 0.5 + t * 6);
     else if (novaState === "thinking") {
       const d = ((i / N - (t * 0.6) % 1) + 1) % 1;            // distance behind the sweep

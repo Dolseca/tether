@@ -30,10 +30,15 @@
       const results = [res];
       current.onresult && current.onresult({ resultIndex: 0, results });
     },
-    error(code) { current && current.onerror && current.onerror({ error: code }); },
+    error(code) {
+      // the PC's speech engine is busy setting up: hear this one with the phone's own recogniser instead
+      if (code === "pc-busy" && current && current._pc) { current._pc = false; current._fallback = true; return; }
+      current && current.onerror && current.onerror({ error: code });
+    },
     end() {
       const r = current;
       if (!r) return;
+      if (r._fallback) { r._fallback = false; A.listen(r.lang || "en-US", !!r.interimResults); return; }
       if (r.continuous && !r._stopped) { A.listen(r.lang || "en-US", true); return; }   // keep listening (wake word)
       current = null;
       r.onend && r.onend();
@@ -44,11 +49,15 @@
     start() {
       if (current && current !== this) { try { current.abort(); } catch {} }
       current = this; this._stopped = false;
-      A.listen(this.lang || "en-US", !!this.interimResults);
+      // one request (the mic button, after "Hey Nova"): the PC's Whisper hears it, English or Arabic
+      this._pc = !this.continuous && typeof A.record === "function" && !!(window.__tetherHearOnPC && window.__tetherHearOnPC());
+      if (this._pc) A.record();
+      else A.listen(this.lang || "en-US", !!this.interimResults);
     }
-    stop() { this._stopped = true; A.stopListening(); }
+    stop() { this._stopped = true; if (this._pc) A.stopRecording(); else A.stopListening(); }
     abort() {
-      this._stopped = true; A.cancelListening();
+      this._stopped = true;
+      if (this._pc) A.cancelRecording(); else A.cancelListening();
       if (current === this) { current = null; setTimeout(() => this.onend && this.onend(), 0); }
     }
   }

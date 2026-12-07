@@ -1,7 +1,11 @@
 """End-to-end test against a running Tether server.
 
   1. Start a test server with its own data folder and port, e.g. (PowerShell):
-       $env:TETHER_DATA="$env:TEMP\\tether-test"; python pc\\server.py
+       $env:TETHER_DATA="$env:TEMP\\tether-test"
+       $env:TETHER_MODELS="$env:LOCALAPPDATA\\Tether\\data\\whisper"; $env:TETHER_NO_DOWNLOAD="1"
+       python pc\\server.py
+     (TETHER_MODELS reuses the speech models the real app already has; TETHER_NO_DOWNLOAD stops a test folder
+      from downloading hundreds of MB of models or the voice pack again - it fails loudly instead)
      (put this in that folder's config.json first:
       {"port": 8799, "ntfy": {"enabled": false},
        "assistant": {"hotkey": "ctrl+alt+shift+f11", "downloads_dir": "<that folder>\\dl"}} )

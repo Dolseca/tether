@@ -24,11 +24,15 @@ import qrcode
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+import activity
 import apps
 import assistant
 import clipboard_win as clip
 import config
 import control
+import gpu
+import learn
+import phone
 import system
 import listen
 import mcp
@@ -42,7 +46,7 @@ def warm_apps():
     apps.all_apps()
     apps.refresh_in_background()
 
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"
@@ -88,6 +92,8 @@ class Tether:
         self.hotkey = {"combo": "", "ok": False, "error": ""}
         self.updater = updater.Updater(self, VERSION)
         self.listener = listen.Listener(self)
+        self.phone = phone.Phone()
+        self.activity = activity.Activity(lambda: self.cfg["assistant"].get("activity", True))
         self.loop = None
         self._load_state()
 
@@ -163,7 +169,11 @@ class Tether:
                 "personalities": [{"id": k, "label": v[0]} for k, v in assistant.PERSONALITIES.items()],
                 "hotkey": {k: self.hotkey[k] for k in ("combo", "ok", "error")},
                 "listen": self.listener.public(),
+                "learned": learn.summary(),
+                "game": self.nova.game_public(),
             },
+            "phone": self.phone.public(),
+            "activity": self.activity.public(),
         }
 
     # ------------------------------------------------------------- hotkey
@@ -265,10 +275,16 @@ class Tether:
 
     async def stats_loop(self):
         control.stats()  # prime cpu_percent
+        n = 0
         while True:
             await asyncio.sleep(3)
+            n += 1
+            if self.clients and n % 20 == 0:   # your day on the PC, once a minute
+                await self.broadcast({"type": "activity", "activity": self.activity.public()})
             if self.clients:
-                await self.broadcast({"type": "stats", "stats": await asyncio.to_thread(control.stats)})
+                st = await asyncio.to_thread(control.stats)
+                st["gpu"] = gpu.stats()
+                await self.broadcast({"type": "stats", "stats": st})
 
 
 T: Tether = None  # set in main()
@@ -493,6 +509,179 @@ async def api_sys(request):
     if request.query.get("brightness"):
         st["brightness"] = await asyncio.to_thread(system.brightness)
     return web.json_response(st)
+
+
+# ------------------------------------------------------------------ hearing on the PC for the phone
+async def api_hear(request):
+    """Speech recorded on the phone (16 kHz mono 16-bit PCM, or any audio file), heard by the PC's Whisper.
+    ?ask=1 also hands the words to Nova. Returns {"text", "lang"}."""
+    data = await request.read()
+    if len(data) < 3200 or len(data) > 16_000_000:
+        raise ValueError("no speech in that recording")
+    if not (listen.pack_ready() or listen._importable()):
+        if T.listener.state not in ("installing", "loading"):
+            T.listener.install()
+        return web.json_response({"error": "The PC's speech engine is still being set up", "installing": True}, status=503)
+    listen.activate_pack()
+    np = listen.np
+    if (request.content_type or "").startswith("audio/l16") or request.content_type == "application/octet-stream":
+        audio = np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype("float32") / 32768.0
+    else:
+        audio = await asyncio.to_thread(_decode_audio, data)
+    r = await asyncio.to_thread(T.listener.hear, audio)
+    if r["text"] and request.query.get("ask"):
+        asyncio.create_task(T.nova.handle(r["text"], "phone", str(request.query.get("origin", ""))[:40],
+                                          speak_pc=request.query.get("speak") == "pc", spoken=True))
+    return web.json_response(r)
+
+
+def _decode_audio(data: bytes):
+    import io
+    import av
+    np = listen.np
+    with av.open(io.BytesIO(data)) as box:
+        rs = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        parts = [r.to_ndarray()[0] for f in box.decode(audio=0) for r in rs.resample(f)]
+    return np.concatenate(parts).astype("float32") if parts else np.zeros(0, dtype="float32")
+
+
+# ------------------------------------------------------------------ what Nova learned
+async def api_learn(request):
+    return web.json_response(learn.summary())
+
+
+async def api_learn_post(request):
+    d = await body(request)
+    op = str(d.get("op", ""))
+    if op == "add_word":
+        learn.add_word(str(d.get("word", "")))
+    elif op == "remove_word":
+        learn.remove_word(str(d.get("word", "")))
+    elif op == "add_fix":
+        if not learn.add_fix(str(d.get("heard", "")), str(d.get("meant", ""))):
+            raise ValueError("give what was heard and what you meant (different words)")
+    elif op == "remove_fix":
+        learn.remove_fix(str(d.get("heard", "")))
+    elif op == "fix_message":
+        pairs = learn.learn_correction(str(d.get("before", "")), str(d.get("after", "")))
+        await T.broadcast({"type": "learned", "learned": learn.summary()})
+        return ok(learned=[{"heard": h, "meant": m} for h, m in pairs], summary=learn.summary())
+    elif op == "forget_habits":
+        learn.forget_habits()
+    else:
+        raise ValueError(f"unknown op: {op}")
+    await T.broadcast({"type": "learned", "learned": learn.summary()})
+    return ok(summary=learn.summary())
+
+
+# ------------------------------------------------------------------ the phone's background link
+async def api_phone_status(request):
+    st = T.phone.update_status(await body(request))
+    await T.broadcast({"type": "phone", "phone": T.phone.public()})
+    b = st.get("battery")
+    if isinstance(b, (int, float)) and not st.get("charging"):
+        if b <= 15 and not T.phone.low_battery_told:
+            T.phone.low_battery_told = True
+            await T.nova.notify(f"Your phone's battery is at {int(b)} percent.", "alert", "Phone battery", toast=True)
+    elif st.get("charging") or (isinstance(b, (int, float)) and b > 25):
+        T.phone.low_battery_told = False
+    return ok()
+
+
+async def api_phone_notif(request):
+    d = await body(request)
+    a = T.cfg["assistant"]
+    picked = a.get("phone_apps")
+    items = d.get("items") if isinstance(d.get("items"), list) else [d]
+    added = []
+    for n in items[:40]:
+        n = n if isinstance(n, dict) else {}
+        if not n.get("removed"):
+            if n.get("call") and not a.get("phone_calls", True):
+                continue
+            if not n.get("call") and not T.phone.allowed(str(n.get("pkg", "")), picked):
+                continue   # an app you didn't pick (an older phone app sends everything)
+        item = T.phone.add_notif(n)
+        if item:
+            added.append(item)
+    await T.broadcast({"type": "phone", "phone": T.phone.public()})
+    if d.get("initial"):
+        return ok()
+    for item in added[:3]:
+        who = item["title"] or item["app"]
+        if item["call"] == "ringing":
+            control.toast(f"{who} is calling", "Say “Hey Nova, decline” or “answer it”, or use the Sync tab.")
+            T.nova.say_on_pc(f"{who} is calling." if not re.search("[\u0600-\u06FF]", who) else f"{who} بيتصل بيك.")
+            continue
+        if item["call"] == "active":
+            continue
+        if T.nova.gaming:   # holding it until the game ends
+            T.nova.held.append(item)
+            continue
+        if a.get("phone_alerts", "all") != "off":
+            control.toast(f"{item['app']}: {who}", item["text"][:180])
+            if a.get("announce_phone", False):
+                T.nova.say_on_pc(f"{item['app']} from {who}: {item['text'][:160]}")
+    return ok()
+
+
+async def api_activity(request):
+    when = request.query.get("when", "today")
+    if when == "week":
+        return web.json_response(T.activity.week())
+    return web.json_response(T.activity.day("yesterday" if when == "yesterday" else "today"))
+
+
+async def api_activity_forget(request):
+    T.activity.forget()
+    await T.broadcast({"type": "activity", "activity": T.activity.public()})
+    return ok()
+
+
+async def api_phone_apps(request):
+    """The phone's apps (names only), so you can pick which ones it sends notifications from."""
+    apps = (await body(request)).get("apps")
+    if isinstance(apps, list):
+        T.phone.set_apps(apps)
+        await T.broadcast({"type": "phone", "phone": T.phone.public()})
+    return ok()
+
+
+async def api_phone_wait(request):
+    """The phone's long-poll for things to do (reply, ringer, open a link...). Also its heartbeat."""
+    q = request.query
+    st = {}
+    if q.get("battery", "").isdigit():
+        st["battery"] = int(q["battery"])
+    if q.get("charging") in ("0", "1"):
+        st["charging"] = q["charging"] == "1"
+    if q.get("ringer"):
+        st["ringer"] = q["ringer"][:12]
+    if q.get("dnd") in ("0", "1"):
+        st["dnd"] = q["dnd"] == "1"
+    was_online = T.phone.online()
+    if st:
+        T.phone.update_status(st)
+    else:
+        T.phone.last_seen = time.time()
+    if not was_online:
+        await T.broadcast({"type": "phone", "phone": T.phone.public()})
+    cmds = await T.phone.wait(50)
+    return web.json_response({"cmds": cmds, "apps": T.cfg["assistant"].get("phone_apps")})
+
+
+async def api_phone_cmd(request):
+    """From the PC app: tell the phone to do something now."""
+    d = await body(request)
+    op = str(d.get("op", ""))
+    if op not in ("reply", "ringer", "dnd", "dismiss", "open", "ring", "stop_ring", "status", "call", "apps"):
+        raise ValueError(f"unknown phone command: {op}")
+    if op == "call" and d.get("action") not in ("decline", "answer"):
+        raise ValueError("action must be decline or answer")
+    if op == "reply" and not str(d.get("text", "")).strip():
+        raise ValueError("type a reply")
+    await T.phone.send({k: v for k, v in d.items() if k in ("op", "key", "text", "mode", "on", "url", "action")})
+    return ok(online=T.phone.online())
 
 
 async def api_sys_net(request):
@@ -734,7 +923,8 @@ async def api_nova(request):
     if not text:
         raise ValueError("say something")
     device = "pc" if d.get("device") == "pc" else "phone"
-    asyncio.create_task(T.nova.handle(text, device, str(d.get("origin", ""))[:40], speak_pc=d.get("speak") == "pc"))
+    asyncio.create_task(T.nova.handle(text, device, str(d.get("origin", ""))[:40], speak_pc=d.get("speak") == "pc",
+                                      spoken=bool(d.get("spoken"))))
     return ok()
 
 
@@ -845,10 +1035,20 @@ async def api_nova_settings(request):
             control.parse_hotkey(hk)  # raises ValueError if it isn't a valid shortcut
         hotkey_changed = hk != a.get("hotkey")
         a["hotkey"] = hk
-    for k in ("speak_on_pc", "announce", "web"):
+    for k in ("speak_on_pc", "announce", "web", "hear_on_pc", "announce_phone", "phone_calls", "game_mode", "game_dnd",
+              "game_power", "light_mode", "activity"):
         if k in d:
-            restart |= k == "web" and bool(d[k]) != a[k]
+            restart |= k in ("web", "light_mode") and bool(d[k]) != a.get(k)
             a[k] = bool(d[k])
+    if d.get("phone_alerts") in ("messages", "all", "off"):
+        a["phone_alerts"] = d["phone_alerts"]
+    if "phone_apps" in d:
+        pa = d["phone_apps"]
+        if pa is not None and not (isinstance(pa, list) and all(isinstance(x, str) for x in pa)):
+            raise ValueError("phone_apps must be a list of app ids")
+        a["phone_apps"] = None if pa is None else sorted(set(x[:120] for x in pa))[:300]
+        T.phone.keep_only(a["phone_apps"])
+        await T.phone.send({"op": "sync"})   # wakes the phone's long-poll so it gets the new list now
     lc = a.setdefault("listen", {})
     listen_changed = False
     if "listen_wake" in d:
@@ -868,6 +1068,8 @@ async def api_nova_settings(request):
     config.save(T.cfg)
     if listen_changed:
         await asyncio.to_thread(T.listener.restart)
+        if not lc.get("wake"):
+            T.listener.install()   # get the chosen model ready for the mic button and the phone
     if restart:
         await T.nova.stop_brains()
         asyncio.create_task(T.nova.prewarm())
@@ -992,6 +1194,16 @@ def build_app() -> web.Application:
     r.add_get("/api/sys", api_sys)
     r.add_post("/api/sys", api_sys_post)
     r.add_get("/api/sys/net", api_sys_net)
+    r.add_post("/api/hear", api_hear)
+    r.add_get("/api/learn", api_learn)
+    r.add_post("/api/learn", api_learn_post)
+    r.add_post("/api/phone/status", api_phone_status)
+    r.add_post("/api/phone/notif", api_phone_notif)
+    r.add_post("/api/phone/apps", api_phone_apps)
+    r.add_get("/api/activity", api_activity)
+    r.add_delete("/api/activity", api_activity_forget)
+    r.add_get("/api/phone/wait", api_phone_wait)
+    r.add_post("/api/phone/cmd", api_phone_cmd)
     r.add_post("/api/action/{i}", api_action)
     r.add_post("/api/away", api_away)
     r.add_post("/api/ring", api_ring)
@@ -1040,6 +1252,13 @@ def build_app() -> web.Application:
                         asyncio.create_task(announce_update())]
         asyncio.get_running_loop().run_in_executor(None, warm_apps)  # load the app and game index, rescan if old
         T.listener.apply()  # "Hey Nova" in the background, if it's on
+
+        def on_app(info):   # watcher thread -> the event loop
+            asyncio.run_coroutine_threadsafe(T.nova.app_opened(info), T.loop)
+
+        def on_game(started, g):
+            asyncio.run_coroutine_threadsafe(T.nova.game_started(g) if started else T.nova.game_ended(g), T.loop)
+        T.activity.start(on_app, on_game)
         asyncio.get_running_loop().call_later(5, lambda: asyncio.ensure_future(T.nova.prewarm()))
 
     async def on_stop(app):
@@ -1047,6 +1266,8 @@ def build_app() -> web.Application:
             t.cancel()
         T.stop_hotkey()
         await T.nova.stop_brains()
+        T.activity.save()
+        learn.flush()
         for ws in list(T.clients):
             await ws.close()
 

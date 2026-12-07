@@ -12,6 +12,8 @@ from pathlib import Path
 import apps
 import assistant as A
 import control
+import gpu
+import learn
 import system
 
 
@@ -55,7 +57,7 @@ def tool_specs() -> list:
         {"name": "list_remove", "description": "Remove items (matched by text) from a list, or clear it with clear=true.", "inputSchema": S({"list": s("List name"), "items": arr("Items to remove"), "clear": {"type": "boolean"}}, ["list"])},
         {"name": "list_routines", "description": "The user's routines with their steps and trigger phrases.", "inputSchema": S()},
         {"name": "run_routine", "description": "Run one of the user's routines by name (it runs in the background and reports back).", "inputSchema": S({"name": s("Routine name")}, ["name"])},
-        {"name": "save_routine", "description": "Create or replace a routine. Steps are plain commands: 'volume 20', 'open spotify', 'pause', 'lock', 'say <text>', 'wait <seconds>', 'remind me in 50 minutes to stretch', or any question for you.", "inputSchema": S({"name": s("Routine name, e.g. 'Movie night'"), "steps": arr("Commands in order"), "triggers": arr("Extra phrases that start it, e.g. 'movie time'")}, ["name", "steps"])},
+        {"name": "save_routine", "description": "Create or replace a routine. Steps are plain commands: 'volume 20', 'open spotify', 'pause', 'lock', 'say <text>', 'wait <seconds>', 'remind me in 50 minutes to stretch', or any question for you.", "inputSchema": S({"name": s("Routine name, e.g. 'Movie night'"), "steps": arr("Commands in order"), "triggers": arr("Extra phrases that start it, e.g. 'movie time'"), "at": s("Optional: start it by itself at this time, HH:MM 24h"), "days": {"type": "string", "enum": ["daily", "weekdays", "weekends"], "description": "With at"}, "app": s("Optional: start it by itself when this app or game opens, e.g. 'RDR2' or 'Discord'")}, ["name", "steps"])},
         {"name": "delete_routine", "description": "Delete a routine by name. Ask the user first.", "inputSchema": S({"name": s("Routine name")}, ["name"])},
         {"name": "remember", "description": "Save a lasting fact about the user (preferences, names, projects).", "inputSchema": S({"fact": s("One short fact")}, ["fact"])},
         {"name": "forget", "description": "Delete remembered facts containing this text.", "inputSchema": S({"text": s("Text to match")}, ["text"])},
@@ -69,6 +71,16 @@ def tool_specs() -> list:
         {"name": "control_window", "description": "Focus (switch to), minimize, maximize, restore, close (the app may ask to save) or snap a window left/right. Target by app or title words ('discord', 'chrome', 'notepad') or an id from list_windows; 'active' = the window in front. Use show_desktop to minimize everything.", "inputSchema": S({"window": s("App/title words, an id, or 'active'"), "action": {"type": "string", "enum": list(system.ACTIONS) + ["show_desktop"]}}, ["action"])},
         {"name": "open_settings", "description": "Open a Windows Settings page by plain name: display, sound, bluetooth, wifi, network, night light, notifications, power, battery, storage, apps, default apps, startup apps, update, background, colors, taskbar, mouse, keyboard, printers, microphone, privacy, time, language, gaming... Empty = Settings home.", "inputSchema": S({"page": s("Page name")})},
         {"name": "network_info", "description": "The PC's local IP, Wi-Fi name and signal, network adapters and whether the internet works.", "inputSchema": S()},
+        {"name": "learn_fix", "description": "Speech recognition misheard something and you worked out what the user meant (e.g. heard 'our dr2', meant 'RDR2'; heard 'نوفة' meant 'نوفا'): save it so it's heard right from now on. Use the exact misheard words.", "inputSchema": S({"heard": s("The words as they were transcribed"), "meant": s("What the user actually said")}, ["heard", "meant"])},
+        {"name": "learn_word", "description": "Teach speech recognition a name or word the user uses (a friend's name, a game, a place), so it's heard correctly.", "inputSchema": S({"word": s("The word or name, spelled right")}, ["word"])},
+        {"name": "phone_status", "description": "The user's phone: battery, charging, ringer mode, Do Not Disturb, and whether its link to the PC is on.", "inputSchema": S()},
+        {"name": "phone_notifications", "description": "Recent notifications on the user's phone (messages, calls, apps), newest first. Filter by person/words or app. Each has a key for reply_on_phone.", "inputSchema": S({"who": s("Optional: a name or words to find"), "app": s("Optional: app, e.g. 'whatsapp'"), "limit": i("Default 10")})},
+        {"name": "reply_on_phone", "description": "Reply to a message notification on the phone (WhatsApp, Telegram, SMS... any that has a reply button), sent from the phone. Give the key from phone_notifications, or who to find the latest message from them. Confirm the text with the user first unless they dictated it exactly.", "inputSchema": S({"key": s("Notification key"), "who": s("Or: the person's name"), "text": s("The reply")}, ["text"])},
+        {"name": "phone_call", "description": "The call ringing on the phone: decline it, or answer it (the user then talks on the phone).", "inputSchema": S({"action": {"type": "string", "enum": ["decline", "answer"]}}, ["action"])},
+        {"name": "pc_activity", "description": "What the user did on the PC: active time, the apps and games they used and for how long (today, yesterday or the last 7 days), and the game being played now.", "inputSchema": S({"when": {"type": "string", "enum": ["today", "yesterday", "week"]}})},
+        {"name": "gpu_status", "description": "The NVIDIA graphics card's load, temperature and video memory.", "inputSchema": S()},
+        {"name": "game_capture", "description": "Xbox Game Bar: clip the last 30 seconds, start/stop recording, or an in-game screenshot.", "inputSchema": S({"action": {"type": "string", "enum": ["clip", "record_toggle", "screenshot"]}}, ["action"])},
+        {"name": "phone_control", "description": "Control the phone: ringer normal/vibrate/silent, Do Not Disturb on/off, open a link on the phone, dismiss a notification by key, or ring it loudly to find it.", "inputSchema": S({"action": {"type": "string", "enum": ["ringer_normal", "ringer_vibrate", "ringer_silent", "dnd_on", "dnd_off", "open_link", "dismiss", "ring"]}, "url": s("For open_link"), "key": s("For dismiss")}, ["action"])},
         {"name": "run_quick_action", "description": "Run one of the user's configured quick actions by name.", "inputSchema": S({"name": s("Action name")}, ["name"])},
     ]
 
@@ -231,7 +243,8 @@ async def call_tool(ctx, name: str, a: dict) -> tuple:
             return _txt(f"Started {r['name']}; it reports back by itself, so just confirm briefly."), False
         if name == "save_routine":
             routines = [r for r in A.load_routines() if r["name"].lower() != a["name"].strip().lower()]
-            new = A.clean_routine({"name": a["name"], "steps": a["steps"], "triggers": a.get("triggers") or []})
+            new = A.clean_routine({"name": a["name"], "steps": a["steps"], "triggers": a.get("triggers") or [],
+                                   "at": a.get("at", ""), "days": a.get("days", "daily"), "app": a.get("app", "")})
             routines.append(new)
             A.save_routines(routines)
             await ctx.broadcast({"type": "routines", "routines": A.load_routines()})
@@ -243,9 +256,7 @@ async def call_tool(ctx, name: str, a: dict) -> tuple:
             await ctx.broadcast({"type": "routines", "routines": keep})
             return _txt("Deleted" if len(keep) < len(routines) else "No such routine"), len(keep) == len(routines)
         if name == "remember":
-            facts = A.load_memory()
-            facts.append(a["fact"].strip())
-            A.save_memory(facts)
+            facts = A.remember_fact(a["fact"])
             await ctx.broadcast({"type": "memory", "memory": facts})
             return _txt("Saved"), False
         if name == "forget":
@@ -320,6 +331,61 @@ async def call_tool(ctx, name: str, a: dict) -> tuple:
             return _txt(f"Opened ms-settings:{await asyncio.to_thread(system.open_settings, a.get('page') or '')}"), False
         if name == "network_info":
             return _txt(await asyncio.to_thread(system.network)), False
+        if name == "learn_fix":
+            return (_txt(f"Learned: '{a['heard']}' means '{a['meant']}'"), False) if learn.add_fix(a["heard"], a["meant"])                 else (_txt("Nothing to learn there (same words or too long)."), True)
+        if name == "learn_word":
+            learn.add_word(a["word"])
+            return _txt(f"Learned the word {a['word']}"), False
+        if name == "phone_status":
+            ph = ctx.phone
+            return _txt({"link_on": ph.online(), **ph.status} if ph.status else {"link_on": ph.online(), "note": "The phone link isn't on: the user turns it on in the Tether phone app (Settings > Phone link)."}), False
+        if name == "phone_notifications":
+            ph = ctx.phone
+            if not ph.notifs:
+                return _txt("No phone notifications" + ("" if ph.online() else " (the phone link isn't on: Tether phone app > Settings > Phone link)")), False
+            items = ph.find(a.get("who") or "", a.get("app") or "")
+            return _txt(ph.summary_of(items, int(a.get("limit") or 10))), False
+        if name == "reply_on_phone":
+            ph = ctx.phone
+            key = a.get("key") or ""
+            if not key:
+                hits = ph.find(a.get("who") or "", "", need_reply=True)
+                if not hits:
+                    return _txt("No message from them with a reply button on the phone right now."), True
+                key = hits[0]["key"]
+            n = next((x for x in ph.notifs if x["key"] == key), None)
+            if not n or not n["reply"]:
+                return _txt("That notification can't be answered from here (no reply button)."), True
+            await ph.send({"op": "reply", "key": key, "text": a["text"][:1000]})
+            return _txt(f"Reply sent through the phone to {n['title']} ({n['app']})" + ("" if ph.online() else "; the phone link looks offline, it goes when the phone is back")), False
+        if name == "phone_call":
+            if not ctx.phone.call and not any(n.get("call") == "active" for n in ctx.phone.notifs):
+                return _txt("No call is ringing right now."), True
+            await ctx.phone.send({"op": "call", "action": a["action"]})
+            return _txt("Declined" if a["action"] == "decline" else "Answered on the phone"), False
+        if name == "pc_activity":
+            w = a.get("when") or "today"
+            data = ctx.activity.week() if w == "week" else ctx.activity.day(w)
+            data["playing_now"] = ctx.activity.playing()
+            data["minutes"] = {k: [[n, round(v / 60)] for n, v in data[k]] for k in ("apps", "games")}
+            del data["apps"], data["games"]
+            return _txt(data), False
+        if name == "gpu_status":
+            return _txt(gpu.stats() or "No NVIDIA graphics card found"), False
+        if name == "game_capture":
+            combo = {"clip": "win+alt+g", "record_toggle": "win+alt+r", "screenshot": "win+alt+printscreen"}[a["action"]]
+            control.press(combo)
+            return _txt("Done (saved to Videos > Captures; clips need background recording on in Windows Settings > Gaming > Captures)"), False
+        if name == "phone_control":
+            act = a["action"]
+            cmd = {"ringer_normal": {"op": "ringer", "mode": "normal"}, "ringer_vibrate": {"op": "ringer", "mode": "vibrate"},
+                   "ringer_silent": {"op": "ringer", "mode": "silent"}, "dnd_on": {"op": "dnd", "on": True},
+                   "dnd_off": {"op": "dnd", "on": False}, "open_link": {"op": "open", "url": a.get("url", "")},
+                   "dismiss": {"op": "dismiss", "key": a.get("key", "")}, "ring": {"op": "ring"}}[act]
+            if act == "open_link" and not str(cmd["url"]).startswith(("http://", "https://")):
+                return _txt("Give a full http(s) link."), True
+            await ctx.phone.send(cmd)
+            return _txt("Sent to the phone" + ("" if ctx.phone.online() else " (its link is offline right now; it goes when it's back)")), False
         if name == "power":
             if a["action"] in ("shutdown", "restart", "sleep") and not ctx.cfg["allow_power"]:
                 return _txt("Power controls are turned off in Tether's settings."), True

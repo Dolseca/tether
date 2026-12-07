@@ -33,6 +33,7 @@
         <span id="conn" class="conn"><i></i><span>Connecting…</span></span>
       </div>
     </div>
+    <span id="gameChip" class="chip on hidden" title="Game mode: alerts wait until you stop playing"><span class="dot"></span><span>Game</span><span id="gameChipText" class="gname"></span></span>
     <button id="awayBtn" class="chip" title="Away mode: approve Claude from your phone and get every alert">
       <span class="dot"></span><span>Away</span>
     </button>
@@ -61,6 +62,7 @@
         <button data-say="What's the weather like?">Weather</button>
         <button data-say="Pause the music">Pause music</button>
         <button data-say="Send me a screenshot">Screenshot → phone</button>
+        <button data-say="Start dictation">Dictate on the PC</button>
         <button data-say="What has Claude been up to?">Claude activity</button>
       </div>
       <div id="remindersBox"></div>
@@ -84,6 +86,30 @@
 
     <!-- ============ SYNC ============ -->
     <section class="tab hidden" id="tab-sync">
+      <div id="phoneBox" class="hidden">
+        <div class="section-head">
+          <h2>Your phone</h2>
+          <span class="conn-dot" id="phoneOnline"></span>
+        </div>
+        <div class="callbar hidden" id="callBox" role="alert">
+          <span><b id="callWho" dir="auto"></b> is calling</span>
+          <button class="btn danger small" id="callDecline">Decline</button>
+          <button class="btn primary small" id="callAnswer">Answer</button>
+        </div>
+        <div class="card phone-card">
+          <p class="phone-stat" id="phoneStat"></p>
+          <div class="grid3" id="phoneBtns">
+            <button class="btn" data-ph="ringer" data-mode="normal">Sound on</button>
+            <button class="btn" data-ph="ringer" data-mode="vibrate">Vibrate</button>
+            <button class="btn" data-ph="ringer" data-mode="silent">Silent</button>
+            <button class="btn" data-ph="dnd" id="phoneDnd">Do not disturb</button>
+            <button class="btn" data-ph="ring">Find it</button>
+            <button class="btn" data-ph="open" id="phoneOpen">Send a link</button>
+          </div>
+          <p class="hint" id="phoneHint"></p>
+        </div>
+        <ul id="phoneNotifs" class="list compact notifs"></ul>
+      </div>
       <div class="grid2">
         <button class="tile" id="sendClipBtn">
           <svg viewBox="0 0 24 24"><path d="M9 4h6v3H9zM7 6H5v15h14V6h-2M12 11v7m-3-3 3 3 3-3"/></svg>
@@ -207,6 +233,15 @@
     <section class="tab hidden" id="tab-pc">
       <div class="stats" id="stats"></div>
 
+      <div class="section-head">
+        <h2>Today</h2>
+        <button class="link" id="dayForget">Forget</button>
+      </div>
+      <div class="card today">
+        <p class="today-total" id="dayTotal"></p>
+        <ul id="dayApps" class="daybars"></ul>
+      </div>
+
       <h2>Sound and screen</h2>
       <div class="card sys">
         <label class="slider"><span class="sys-lbl">Volume</span> <input type="range" id="sysVol" min="0" max="100" step="1"><output id="sysVolOut">–</output></label>
@@ -283,7 +318,12 @@
       <div class="card wake-card">
         <label class="toggle big"><span><b>“Hey <span class="nova-name">Nova</span>”</b><small>Say it any time; she listens with the PC's microphone, even with every window closed.</small></span><input type="checkbox" id="aWakePc" data-save="listen_wake"></label>
         <p class="listen-status" id="aListenHint"></p>
+        <div id="aGpu" class="offer hidden">
+          <p><b>Your PC has an NVIDIA graphics card.</b> <span id="aGpuText">Let her hear with it: much better at names, accents and Arabic, and quicker.</span></p>
+          <button type="button" class="btn primary small" id="aGpuBtn">Use the graphics card</button>
+        </div>
         <label class="field">Microphone <select id="aMic" data-save="listen_device"></select></label>
+        <label class="toggle hidden" id="aHearPcWrap"><span>Hear me with the PC's speech engine<small>When you tap the mic in this app, your voice goes to the PC, which understands names, Arabic and mixed speech much better than the phone.</small></span><input type="checkbox" id="aHearPc" data-save="hear_on_pc"></label>
         <div id="aHeardBox" class="heard hidden">
           <p class="hint">What she heard just now (✓ = she woke up):</p>
           <ul id="aHeard"></ul>
@@ -310,7 +350,7 @@
           <select id="aModel" data-save="model"><option value="auto">Auto · quick, thinks harder when needed</option><option value="haiku">Fastest · Haiku</option><option value="sonnet">Smarter · Sonnet</option><option value="opus">Smartest · Opus (slower)</option></select>
         </label>
         <label class="field">Hearing accuracy (PC)
-          <select id="aListenModel" data-save="listen_model"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option></select>
+          <select id="aListenModel" data-save="listen_model"><option value="base">Fast</option><option value="small">Accurate (recommended)</option><option value="medium">Most accurate (slower)</option><option value="turbo">Best · uses the NVIDIA graphics card</option></select>
         </label>
         <label class="field">Language you speak
           <select id="aLang" data-save="language"><option value="auto">English + Arabic (she tells them apart)</option><option value="en-US">English only (US, fastest)</option><option value="en-GB">English (UK)</option><option value="ar-EG">Arabic (Egypt)</option><option value="ar-SA">Arabic (Saudi)</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="es-ES">Spanish</option></select>
@@ -344,6 +384,46 @@
         <ul id="memList" class="list compact"></ul>
         <p class="hint">Tell her "remember that…" to add, or tap ✕ to delete.</p>
         <button class="btn" id="novaReset">Start a new conversation</button>
+      </div>
+
+      <h2>What she learned</h2>
+      <div class="card learned">
+        <h3>Words she listens for</h3>
+        <p class="hint">Names, games, places. She hears these right from now on.</p>
+        <div id="lnWords" class="wordchips"></div>
+        <form class="row" id="lnWordForm"><input id="lnWord" placeholder="Add a word or name" autocomplete="off" maxlength="60"><button class="btn small">Add</button></form>
+        <h3>Things she misheard</h3>
+        <p class="hint">Say "no, I said …" after a mistake, or tap <b>Fix</b> under something you said, and she learns it.</p>
+        <ul id="lnFixes" class="list compact"></ul>
+        <form class="row fixform" id="lnFixForm"><input id="lnHeard" placeholder="She heard" autocomplete="off" maxlength="60"><span class="arrow">→</span><input id="lnMeant" placeholder="You meant" autocomplete="off" maxlength="60"><button class="btn small">Add</button></form>
+        <h3>Your habits</h3>
+        <div class="row between"><p class="hint" id="lnHabits"></p><button class="btn small" id="lnForget">Forget</button></div>
+      </div>
+
+      <h2>Phone link</h2>
+      <div class="card">
+        <div id="plSetup" class="hidden">
+          <p class="listen-status" id="plState"></p>
+          <button class="btn primary" id="plOpen">Turn on notification access</button>
+          <p class="hint">Lets the PC show your phone's messages, reply to them, change the ringer and find the phone. Nothing is saved: notifications stay in the PC's memory until it restarts.</p>
+        </div>
+        <h3 class="sub">Apps she reads</h3>
+        <p class="hint" id="paHint">Only these apps' notifications go to the PC. She can read them, tell you, and reply where the app allows it.</p>
+        <input id="paSearch" type="search" placeholder="Find an app" autocomplete="off" class="hidden">
+        <ul id="paList" class="applist"></ul>
+        <button type="button" class="btn small hidden" id="paMore">Show all apps</button>
+        <label class="toggle"><span>Pop them up on the PC</span><input type="checkbox" id="aPhoneAlerts" data-save="phone_alerts"></label>
+        <label class="toggle"><span>Read them out loud on the PC</span><input type="checkbox" id="aAnnPhone" data-save="announce_phone"></label>
+        <label class="toggle"><span>Say who's calling<small>Decline or answer from the PC: “Hey Nova, decline”.</small></span><input type="checkbox" id="aCalls" data-save="phone_calls"></label>
+      </div>
+
+      <h2>Gaming and speed</h2>
+      <div class="card">
+        <label class="toggle"><span>Game mode<small>While a game is in front, alerts and phone pop-ups wait until you stop (calls and reminders still come through), and the AI frees its memory for the game.</small></span><input type="checkbox" id="aGame" data-save="game_mode"></label>
+        <label class="toggle"><span>Phone on Do Not Disturb while I play</span><input type="checkbox" id="aGameDnd" data-save="game_dnd"></label>
+        <label class="toggle"><span>High performance power plan while I play<small>Not every PC has it; nothing changes if yours doesn't.</small></span><input type="checkbox" id="aGamePower" data-save="game_power"></label>
+        <label class="toggle"><span>Light mode<small>Keeps one AI process ready instead of two (about 200 MB less) and frees the speech models after 10 quiet minutes.</small></span><input type="checkbox" id="aLight" data-save="light_mode"></label>
+        <label class="toggle"><span>Remember which apps I use<small>For “what did I do today?”. App names and minutes only, kept on this PC for 14 days.</small></span><input type="checkbox" id="aActivity" data-save="activity"></label>
       </div>
       <h2>Phone notifications</h2>
       <div class="card">

@@ -303,6 +303,7 @@ function renderStats(s) {
   const kids = [tile("CPU", Math.round(s.cpu) + "%", s.cpu), tile("RAM", Math.round(s.ram) + "%", s.ram),
     tile("Disk free", bytes(s.disk_free), s.disk), tile("Uptime", up)];
   if (s.battery) kids.push(tile(s.battery.plugged ? "Battery ⚡" : "Battery", Math.round(s.battery.percent) + "%", s.battery.percent));
+  if (s.gpu) kids.splice(2, 0, tile(`GPU · ${s.gpu.temp}°C`, s.gpu.load + "%", s.gpu.load));
   $("#stats").replaceChildren(...kids);
 }
 

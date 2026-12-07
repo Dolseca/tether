@@ -400,3 +400,19 @@ def state() -> dict:
     v = volume()
     return {"volume": v.get("level"), "muted": v.get("muted"), "mic_muted": mic_muted(), "dark": dark_mode(),
             "windows": windows()}
+
+
+# ------------------------------------------------------------ power plan (game mode)
+def power_plan() -> str:
+    """The active power plan's id."""
+    out = subprocess.run(["powercfg", "/getactivescheme"], capture_output=True, text=True, timeout=8,
+                         creationflags=0x08000000).stdout
+    m = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", out, re.I)
+    return m[0] if m else ""
+
+
+def set_power_plan(plan: str) -> bool:
+    """plan: an id, or "high" for High performance. False when this PC doesn't have it (many laptops)."""
+    target = "SCHEME_MIN" if plan == "high" else plan
+    r = subprocess.run(["powercfg", "/setactive", target], capture_output=True, text=True, timeout=8, creationflags=0x08000000)
+    return r.returncode == 0

@@ -23,7 +23,10 @@ import aiohttp
 from urllib.parse import quote
 
 import config
+import activity
 import control
+import gpu
+import learn
 import system
 import voice
 
@@ -49,6 +52,18 @@ AR_APPS = {
     "نتفليكس": "netflix", "تيك توك": "tiktok", "شات جي بي تي": "chatgpt", "فيجوال ستوديو": "visual studio code",
     "في اس كود": "visual studio code", "زووم": "zoom", "تيمز": "teams", "اكسل": "excel", "وورد": "word",
 }
+def ar_app(word: str) -> str:
+    """An app named in Arabic, in English: exact, then close spellings (ديسفورد, سبوتفاي...)."""
+    import difflib
+    w = re.sub(r"^(?:ال)(?=\S{3})", "", word.strip()) if word.strip() not in AR_APPS else word.strip()
+    if word.strip() in AR_APPS:
+        return AR_APPS[word.strip()]
+    if w in AR_APPS:
+        return AR_APPS[w]
+    close = difflib.get_close_matches(word.strip(), list(AR_APPS), 1, 0.72)
+    return AR_APPS[close[0]] if close else word.strip()
+
+
 AR_SETTINGS = {
     "بلوتوث": "bluetooth", "البلوتوث": "bluetooth", "شاشه": "display", "الشاشه": "display", "شاشة": "display", "الشاشة": "display",
     "صوت": "sound", "الصوت": "sound", "واي فاي": "wifi", "الواي فاي": "wifi", "وايفاي": "wifi", "نت": "network", "النت": "network",
@@ -177,6 +192,56 @@ def save_memory(facts: list) -> None:
     _write_json(MEMORY_PATH, facts[-200:])
 
 
+def remember_fact(fact: str) -> list:
+    """Adds a fact, replacing an older one that says nearly the same ("Likes jazz" -> "Likes jazz and lofi")."""
+    import difflib
+    fact = re.sub(r"\s+", " ", (fact or "").strip())[:200]
+    facts = load_memory()
+    if not fact:
+        return facts
+    low = fact.lower()
+    facts = [f for f in facts if difflib.SequenceMatcher(None, f.lower(), low).ratio() < 0.8]
+    # "Favourite game: X" replaces "Favourite game: Y"
+    head = re.match(r"^([^:]{3,40}):", fact)
+    if head:
+        facts = [f for f in facts if not f.lower().startswith(head[1].lower() + ":")]
+    facts.append(fact)
+    save_memory(facts)
+    return facts
+
+
+# What you tell her about yourself, remembered without "remember that" (the AI also saves what these miss).
+PREF_PATTERNS = [
+    (re.compile(r"^(?:by the way,? |btw,? |also,? )?my (?:favou?rite|fav) ([a-z ]{2,30}?) (?:is|are) (.{2,60}?)\.?$", re.I),
+     lambda m: f"Favourite {m[1].strip()}: {m[2].strip()}"),
+    (re.compile(r"^(?:by the way,? |btw,? )?i (?:really )?(prefer|love|like|hate|don't like|do not like|usually|always|never) (.{3,80}?)\.?$", re.I),
+     lambda m: {"prefer": "Prefers", "love": "Loves", "like": "Likes", "hate": "Hates", "don't like": "Doesn't like",
+                "do not like": "Doesn't like", "usually": "Usually", "always": "Always", "never": "Never"}[m[1].lower()]
+     + " " + m[2].strip()),
+    (re.compile(r"^(?:by the way,? |btw,? )?my ((?:brother|sister|mom|mum|dad|wife|husband|girlfriend|boyfriend|friend|best friend|"
+                r"son|daughter|boss|cat|dog)(?:'s name)?) is (?:called |named )?(.{2,40}?)\.?$", re.I),
+     lambda m: f"{m[1].strip().replace(chr(39) + 's name', '').capitalize()}: {m[2].strip()}"),
+    (re.compile(r"^(?:انا\s+|أنا\s+)?(?:بحب|بموت في|بفضل|مش بحب|بكره)\s+(.{3,60})$"),
+     lambda m: m[0].strip()),
+    (re.compile(r"^(?:ال)?(?:لعبتي|اغنيتي|أغنيتي|اكلتي|أكلتي|فريقي|مطربي|فيلمي)\s+(?:ال)?(?:المفضله|المفضلة|المفضل)\s+(?:هي|هو)?\s*(.{2,40})$"),
+     lambda m: m[0].strip()),
+]
+
+
+def preference_in(text: str):
+    t = (text or "").strip()
+    if len(t) > 120 or t.endswith("?") or t.endswith("؟"):
+        return None
+    for pat, fn in PREF_PATTERNS:
+        m = pat.match(t)
+        if m:
+            what = m.groups()[-1].strip().lower()
+            if re.match(r"^(?:it|that|this|them|you|those|these|him|her|ده|دي|دا|كده|انك|إنك)\b", what) or len(what) < 3:
+                return None   # "I like that": about the conversation, not about them
+            return fn(m)
+    return None
+
+
 def load_lists() -> dict:
     return _read_json(LISTS_PATH, {})
 
@@ -206,12 +271,24 @@ def load_routines() -> list:
 
 
 def clean_routine(r: dict) -> dict:
+    """A routine: its name, phrases that start it, its steps, and optionally when it starts by itself:
+    at "HH:MM" on "daily" / "weekdays" / "weekends", and/or when an app or game ("app") comes to the front."""
     name = str(r.get("name", "")).strip()[:40]
     steps = [str(s).strip()[:300] for s in (r.get("steps") or []) if str(s).strip()][:30]
     triggers = [str(t).strip().lower()[:60] for t in (r.get("triggers") or []) if str(t).strip()][:8]
     if not name or not steps:
         raise ValueError("a routine needs a name and at least one step")
-    return {"name": name, "triggers": triggers, "steps": steps}
+    out = {"name": name, "triggers": triggers, "steps": steps}
+    at = str(r.get("at") or "").strip()
+    if at:
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
+            raise ValueError(f"{name}: the time must look like 07:30")
+        out["at"] = f"{int(at.split(':')[0]):02d}:{at.split(':')[1]}"
+        out["days"] = r.get("days") if r.get("days") in ("daily", "weekdays", "weekends") else "daily"
+    app = str(r.get("app") or "").strip()[:60]
+    if app:
+        out["app"] = app
+    return out
 
 
 def save_routines(routines: list) -> list:
@@ -289,6 +366,10 @@ How you act:
 - Finding files: find_files for the user's own folders; search_drives for anything on other drives. open_file opens files and folders anywhere.
 - Ask before anything destructive or hard to undo that the user didn't clearly ask for (shutting down, restarting, closing apps, deleting, typing into the focused window, starting a Claude Code task).
 - You also run the PC itself: exact volume and mic mute (sound), brightness and dark mode (display), the open windows (list_windows, control_window: switch to, minimize, maximize, snap, close, show desktop), Windows Settings pages (open_settings) and the network (network_info).
+- You learn: when the user's words were clearly misheard and you worked out what they meant, call learn_fix (heard -> meant) so it's heard right next time; when they mention a new name you'll hear again (a friend, a game), call learn_word. Do it quietly, without mentioning it.
+- The phone is connected too (when its link is on): phone_status (battery, ringer), phone_notifications (messages, calls), reply_on_phone (answers chats through the phone), phone_control (silent/vibrate, Do Not Disturb, open a link on the phone, ring it). "Any messages?" means read the recent message notifications.
+- Calls: when the phone rings you can decline or answer it (phone_call). Gaming: pc_activity tells what the user did today (apps, games, minutes), gpu_status reads the graphics card, game_capture clips the last 30 seconds or takes an in-game screenshot. Routines can start by themselves at a time (at, days) or when an app or game opens (app).
+- Memory: when the user mentions something lasting about themselves (likes, dislikes, habits, people, their games, how they want things done), save it with remember without being asked and without mentioning it, and use what you know: if they like a certain music app or player, pick it; if they asked for things a certain way before, do it that way again.
 - For questions about the screen, take a screenshot first. For news, prices or facts that change, search the web.
 - Every user message starts with [time | device | PC foreground window]. Use it for reminders ("in 10 minutes", "at 6 pm") and to understand "this", "here" or "what I'm doing".
 - You keep the user's lists (shopping, to-do, anything) and routines (named sequences of commands, like "Focus mode"). Routine steps are plain commands such as "volume 20", "open spotify", "say Hello", "wait 3", or any question for you.
@@ -309,6 +390,7 @@ class Brain:
         self.lock = asyncio.Lock()
         self.last_used = 0.0
         self.seen_ts = 0.0        # newest chat message this brain has seen
+        self.facts_known = set()  # memory facts it was started with
         self.stderr_tail = ""
 
     def running(self) -> bool:
@@ -325,6 +407,7 @@ class Brain:
             "type": "http", "url": f"http://127.0.0.1:{self.ctx.cfg['port']}/mcp",
             "headers": {"X-Tether-Token": self.ctx.cfg["token"]}}}}), encoding="utf-8")
         facts = load_memory()
+        self.facts_known = set(facts)
         character = PERSONALITIES.get(a.get("personality"), PERSONALITIES["classic"])[1]
         projects = ", ".join(Path(p).name for p in self.ctx.cfg["claude_projects"]) or "none added yet (Settings > Claude projects)"
         persona = PERSONA.format(name=a["name"], character=character, projects=projects,
@@ -441,6 +524,9 @@ def tool_label(name: str, args: dict) -> str:
         "sound": "Sound: " + str(args.get("action", "")).replace("_", " "), "display": "Adjusting the display",
         "list_windows": "Checking open windows", "control_window": str(args.get("action", "")).replace("_", " ").capitalize() + " " + str(args.get("window", "")),
         "open_settings": "Opening " + (str(args.get("page") or "") + " settings").strip(), "network_info": "Checking the network",
+        "learn_fix": f"Learned: {args.get('heard', '')} → {args.get('meant', '')}", "learn_word": "Learned: " + str(args.get("word", "")),
+        "phone_status": "Checking your phone", "phone_notifications": "Reading your phone notifications",
+        "reply_on_phone": "Replying from your phone", "phone_control": "Phone: " + str(args.get("action", "")).replace("_", " "),
     }
     return labels.get(n, n.replace("_", " ").capitalize())
 
@@ -491,8 +577,16 @@ class Nova:
         self.pc_queue: asyncio.Queue = None
         self.pc_speaking = False
         self.alert_state: dict = {}
+        self.gaming = False          # a game is in front: alerts and phone pop-ups wait (calls and reminders don't)
+        self.game: dict = {}
+        self.held: list = []         # what waited while you played
+        self.game_restore: dict = {}
+        self.auto_fired: dict = {}   # routine -> the day (time triggers) or the app's process (app triggers)
 
     # ------------------------------------------------------------ brains
+    def light(self) -> bool:
+        return bool(self.ctx.cfg["assistant"].get("light_mode", True))
+
     def pick_model(self, text: str) -> str:
         m = self.ctx.cfg["assistant"].get("model", "auto")
         if m in ("haiku", "sonnet", "opus"):
@@ -500,6 +594,8 @@ class Nova:
         t = text.lower()
         if len(text) > 400 or DEEP.search(t):
             return "opus"
+        if self.light():   # one brain answers everything (no second process kept in memory)
+            return "sonnet"
         if len(text) > 120 or COMPLEX.search(t) or ACTION.search(t) or len(t.split()) > 14 or AR_ACTION.search(t):
             return "sonnet"
         return "haiku"
@@ -511,9 +607,11 @@ class Nova:
 
     def warm_models(self) -> list:
         m = self.ctx.cfg["assistant"].get("model", "auto")
-        return [m] if m in ("haiku", "sonnet", "opus") else ["sonnet", "haiku"]
+        return [m] if m in ("haiku", "sonnet", "opus") else ["sonnet"] if self.light() else ["sonnet", "haiku"]
 
     async def prewarm(self):
+        if self.gaming:
+            return   # the game gets the memory; a brain starts when you ask something
         for m in self.warm_models():
             await self.brain(m).warm()
 
@@ -536,6 +634,10 @@ class Nova:
         b = self.brain(model)
         missed = [m for m in self.history if m["ts"] > b.seen_ts and m["id"] != exclude_id][-8:]
         prefix = ""
+        new_facts = [f for f in load_memory() if f not in b.facts_known] if b.running() else []
+        if new_facts:
+            prefix += "(New things you know about the user, use them from now on: " + "; ".join(new_facts[-10:]) + ")\n"
+            b.facts_known.update(new_facts)
         if missed:
             lines = [f"{'User' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in missed]
             prefix = "(Recent conversation you may not have seen:\n" + "\n".join(lines) + ")\n"
@@ -551,11 +653,23 @@ class Nova:
         self.ctx.save_state()
         return m
 
-    async def handle(self, text: str, device: str = "phone", origin: str = "", speak_pc: bool = False) -> None:
-        """Runs one request. Progress, spoken chunks and the reply go to every device over the WebSocket."""
+    async def handle(self, text: str, device: str = "phone", origin: str = "", speak_pc: bool = False,
+                     spoken: bool = False) -> None:
+        """Runs one request. Progress, spoken chunks and the reply go to every device over the WebSocket.
+        spoken: the text came from speech recognition, so learned fixes for misheard words apply."""
         text = text.strip()[:4000]
         if not text:
             return
+        learned = []
+        corrected = learn.correction_of(text)
+        prev = next((m for m in reversed(self.history) if m["role"] == "user"), None)
+        if corrected and prev and (re.match(r"^(no\b|لا)", text.strip().lower()) or time.time() - prev.get("ts", 0) < 90):
+            # "no, I said open RDR2": learn what was misheard, then do what was meant
+            learned = await asyncio.to_thread(learn.learn_correction, prev["text"], corrected)
+            text = corrected
+        elif spoken:
+            text = learn.apply(text)
+        pref = preference_in(text)
         user_msg = self._add("user", text, device=device)
         await self.ctx.broadcast({"type": "nova_msg", "msg": user_msg, "origin": origin})
         await self.ctx.broadcast({"type": "nova_state", "state": "thinking", "origin": origin})
@@ -574,9 +688,17 @@ class Nova:
 
         chunker = Chunker(emit)
         model = None
+        if learned:
+            await on_step("Learned: " + ", ".join(f"{h} → {m}" for h, m in learned)[:60])
+        if pref:
+            facts = await asyncio.to_thread(remember_fact, pref)
+            await self.ctx.broadcast({"type": "memory", "memory": facts})
+            await on_step("Remembered: " + pref[:50])
         try:
             reply = await self.instant(text, on_step, emit=emit, device=device)
             fast = reply is not None
+            if fast and not self.info and not text.lower().startswith(("say ", "remind", "set a timer", "timer")):
+                learn.record(text, text[:1].upper() + text[1:])
             if not fast:
                 await self.ctx.broadcast({"type": "nova_state", "state": "thinking", "origin": origin, "deep": self.pick_model(text) != "haiku"})
                 reply, model = await self.ask_ai(text, device, on_step, chunker.feed, exclude_id=user_msg["id"])
@@ -594,6 +716,7 @@ class Nova:
         msg = self._add("nova", reply, steps=steps, fast=fast, model=model, streamed=bool(streamed))
         await self.ctx.broadcast({"type": "nova_msg", "msg": msg, "origin": origin})
         await self.ctx.broadcast({"type": "nova_state", "state": "idle", "origin": origin})
+        await self.ctx.broadcast({"type": "learned", "learned": learn.summary()})
         if speak_pc and not streamed:
             self.say_on_pc(reply, origin)
         elif not speak_pc and self.ctx.cfg["assistant"].get("speak_on_pc") and device != "pc":
@@ -647,9 +770,13 @@ class Nova:
             self.say_on_pc(text)
 
     async def notify(self, text: str, kind: str, step: str, push_title: str = None, tags=None, toast=True):
-        """An unprompted message from Nova: shown in the chat, spoken, and optionally pushed and toasted."""
+        """An unprompted message from Nova: shown in the chat, spoken, and optionally pushed and toasted.
+        While you play, alerts and briefings wait (in the chat, not spoken) and are summed up when the game ends."""
         m = self._add("nova", text, steps=[step])
         await self.ctx.broadcast({"type": "nova_msg", "msg": m, "origin": ""})
+        if self.gaming and kind in ("alert", "briefing"):
+            self.held.append({"kind": kind, "text": text})
+            return
         await self.announce(text, kind)
         if push_title:
             await self.ctx.push(push_title, text, tags=tags or ["bell"], priority=4)
@@ -930,7 +1057,7 @@ class Nova:
             h = n.hour % 12 or 12
             return f"الساعة {h}:{n.minute:02d} {'الصبح' if n.hour < 12 else 'بالليل' if n.hour >= 18 else 'العصر'}."
         if m := re.fullmatch(r"(?:افتح|افتحي|شغل|شغلي|شغّل|شغّلي|ابدا|دخلني على|دخلني)\s+(?:لي\s+|لعبه\s+|لعبة\s+|برنامج\s+)?(.+)", t):
-            target = AR_APPS.get(m[1].strip(), m[1].strip())
+            target = ar_app(m[1])
             if ARABIC.search(target):
                 return None  # the AI knows how it's spelled in English
             if target in SITES:
@@ -943,7 +1070,7 @@ class Nova:
                 return f"حاضر، بفتح {app['name']}."
             return None
         if m := re.fullmatch(r"(?:اقفل|اقفلي|قفل|قفلي|سكر|سكري|اغلق|اغلقي|طلع من)\s+(?:لعبه\s+|لعبة\s+|برنامج\s+)?(.+)", t):
-            target = AR_APPS.get(m[1].strip(), m[1].strip())
+            target = ar_app(m[1])
             if ARABIC.search(target):
                 return None
             if await asyncio.to_thread(control.close_app, target):
@@ -967,8 +1094,210 @@ class Nova:
     async def _active(self):
         return next((w["id"] for w in await asyncio.to_thread(system.windows) if w["active"]), None)
 
+    # ------------------------------------------------------------ the phone, from the PC
+    def _phone_msgs(self, who: str = "") -> list:
+        """Notifications from the apps you picked (calls aside)."""
+        return [n for n in self.ctx.phone.find(who) if not n.get("call") or n["call"] == "missed"]
+
+    def _read_msgs(self, items: list, ar: bool) -> str:
+        if not items:
+            if not self.ctx.phone.online() and not self.ctx.phone.notifs:
+                return ("رابط الموبايل مش شغال. شغله من تطبيق Tether على الموبايل، الإعدادات، رابط الموبايل." if ar else
+                        "Your phone link isn't on. Turn it on in the Tether phone app: Settings, Phone link.")
+            return "مفيش رسايل جديدة." if ar else "No new messages."
+        lines = [f"{n['title'] or n['app']}{' على ' + n['app'] if ar else ' on ' + n['app']}: {n['text'][:140].rstrip(' .!?؟')}" for n in items[:3]]
+        more = len(items) - 3
+        tail = (f" وفيه {more} كمان." if ar else f" And {more} more.") if more > 0 else ""
+        return ". ".join(lines) + "." + tail
+
+    async def _phone(self, cmd: dict, on_step, label: str):
+        await self.ctx.phone.send(cmd)
+        await on_step(label)
+
+    async def instant_phone(self, t: str, on_step):
+        ph = self.ctx.phone
+        if re.fullmatch(r"who(?:'s| is) calling(?: me)?|who(?:'s| is) on the phone|who called(?: me)?", t):
+            self.info = True
+            if ph.call:
+                return f"{ph.call['who']} is calling."
+            missed = [n for n in ph.notifs if n.get("call") == "missed"]
+            return f"Nobody's calling. Last missed call: {missed[0]['title']}." if missed else "Nobody's calling right now."
+        if m := re.fullmatch(r"(decline|reject|ignore|hang up|end|cancel)(?: the| that| this)?(?: phone)? ?(?:call|it)?|(answer|accept|pick up)(?: the| that)?(?: phone)? ?(?:call|it|up)?", t):
+            on_call = bool(ph.call) or any(n.get("call") == "active" for n in ph.notifs)
+            if m[1] and not on_call and m[1] in ("end", "cancel", "ignore") and "call" not in t:
+                return None
+            action = "decline" if m[1] else "answer"
+            if not on_call or (action == "answer" and not ph.call):
+                return "Nobody's calling right now."
+            await self._phone({"op": "call", "action": action}, on_step, "Phone: " + action)
+            return ("Declined." if action == "decline" else "Answered on your phone.")
+        if m := re.fullmatch(r"(?:read|check|show)(?: me)? (?:my |the )?(?:phone )?notifications(?: from (.+?))?|what(?:'s| are) (?:my |the )?(?:phone )?notifications", t):
+            self.info = True
+            return self._read_msgs(self._phone_msgs(m[1] or ""), False)
+        if m := re.fullmatch(r"(?:put|set|switch|turn) (?:my |the )?phone (?:on |to )?(silent|vibrate|vibration|ring|ringer|normal|loud)(?: mode)?|(silence|mute) my phone|(unmute|unsilence) my phone", t):
+            mode = "silent" if (m[1] == "silent" or m[2]) else "vibrate" if (m[1] or "").startswith("vibrat") else "normal"
+            await self._phone({"op": "ringer", "mode": mode}, on_step, f"Phone: {mode}")
+            return {"silent": "Your phone's on silent.", "vibrate": "Your phone's on vibrate.", "normal": "Your phone will ring again."}[mode] \
+                + ("" if ph.online() else " It'll switch when the phone link is back.")
+        if m := re.fullmatch(r"(?:turn )?(on|off) do not disturb(?: on my phone)?|(?:turn )?do not disturb (on|off)(?: on my phone)?", t):
+            on = (m[1] or m[2]) == "on"
+            await self._phone({"op": "dnd", "on": on}, on_step, f"Phone: do not disturb {'on' if on else 'off'}")
+            return "Do not disturb is on." if on else "Do not disturb is off."
+        if re.fullmatch(r"(?:what(?:'s| is) (?:my |the )?)?phone(?:'s)? battery(?: level)?|how much (?:battery|charge) (?:does |is )?(?:on )?my phone(?: have)?|is my phone charging", t):
+            self.info = True
+            st = ph.status
+            if "battery" not in st:
+                return "I can't see your phone yet. Turn on the phone link in the Tether phone app's settings."
+            return f"Your phone is at {st['battery']} percent{', charging' if st.get('charging') else ''}."
+        if m := re.fullmatch(r"(?:do i have |are there |any )(?:any )?(?:new )?(?:messages|texts|notifications)(?: from (.+?))?|read (?:me )?my (?:messages|texts)(?: from (.+?))?|what did (.+?) (?:say|send|text me)", t):
+            self.info = True
+            return self._read_msgs(self._phone_msgs(m[1] or m[2] or m[3] or ""), False)
+        if m := re.fullmatch(r"(?:reply|answer|text back|respond) to (.+?)(?: saying| and say|:|,| that)\s+(.+)", t):
+            hits = ph.find(m[1], "", need_reply=True)
+            if not hits:
+                return None   # the AI looks closer (or says why)
+            await self._phone({"op": "reply", "key": hits[0]["key"], "text": m[2]}, on_step, f"Replying to {hits[0]['title']}")
+            return f"Sent to {hits[0]['title']}."
+        return None
+
+    async def instant_phone_ar(self, t: str, on_step):
+        ph = self.ctx.phone
+        if re.fullmatch(r"(?:مين|من)\s+(?:اللي\s+)?(?:بيتصل|بيرن|اتصل|كلمني|بيكلمني)", t):
+            self.info = True
+            if ph.call:
+                return f"{ph.call['who']} بيتصل."
+            return "محدش بيتصل دلوقتي."
+        if m := re.fullmatch(r"(ارفض|ارفضي|اقفل|اقفلي|كنسل|كنسلي|اقطع|اقطعي|رد|ردي|افتح|افتحي)\s+(?:على\s+)?(?:ال)?(?:مكالمه|مكالمة|تليفون|موبايل)", t):
+            action = "answer" if m[1] in ("رد", "ردي", "افتح", "افتحي") else "decline"
+            on_call = bool(ph.call) or any(n.get("call") == "active" for n in ph.notifs)
+            if not on_call or (action == "answer" and not ph.call):
+                return "محدش بيتصل دلوقتي."
+            await self._phone({"op": "call", "action": action}, on_step, "Phone: " + action)
+            return "رفضت المكالمة." if action == "decline" else "رديت على المكالمة من الموبايل."
+        if m := re.fullmatch(r"(?:اقرالي|اقريلي|اقرا|اقري|وريني)\s+(?:ال)?(?:اشعارات|إشعارات|نوتيفيكيشن|نوتيفكيشن)(?:\s+(?:بتاعت|من)\s+(.+))?", t):
+            self.info = True
+            return self._read_msgs(self._phone_msgs(m[1] or ""), True)
+        if m := re.fullmatch(r"(?:خلي|حط|حطي|خلّي|اعمل|اعملي)\s+(?:ال)?(?:موبايل|تليفون|فون|جوال)\s+(?:على\s+)?(?:ال)?(صامت|سايلنت|هزاز|فايبريشن|فيبريشن|عادي|رنه|رنة)|(?:اسكت|اكتم|اسكتي|اكتمي)\s+(?:ال)?(?:موبايل|تليفون|جوال)", t):
+            w = m[1] or "صامت"
+            mode = "silent" if w in ("صامت", "سايلنت") else "vibrate" if w in ("هزاز", "فايبريشن", "فيبريشن") else "normal"
+            await self._phone({"op": "ringer", "mode": mode}, on_step, f"Phone: {mode}")
+            return {"silent": "الموبايل بقى صامت.", "vibrate": "الموبايل على الهزاز.", "normal": "الموبايل هيرن تاني."}[mode]
+        if re.fullmatch(r"(?:ال)?(?:موبايل|تليفون|جوال)\s+(?:فيه\s+)?(?:شحن|بطاريه|بطارية)\s*(?:كام|كم)?|(?:شحن|بطاريه|بطارية)\s+(?:ال)?(?:موبايل|تليفون|جوال)(?:\s+(?:كام|كم))?", t):
+            self.info = True
+            st = ph.status
+            if "battery" not in st:
+                return "مش شايفة الموبايل لسه. شغل رابط الموبايل من إعدادات تطبيق Tether."
+            return f"الموبايل فيه {st['battery']} في المية{' وبيشحن' if st.get('charging') else ''}."
+        if m := re.fullmatch(r"(?:في|فيه|في اي|فيه اي)\s+(?:رسايل|رسائل|مسجات)(?:\s+جديده|\s+جديدة)?|(?:اقرالي|اقريلي|اقرا)\s+(?:ال)?(?:رسايل|رسائل|مسجات)(?:\s+(?:بتاعت|من)\s+(.+))?|(?:حد|مين)\s+(?:بعتلي|كلمني|بعت)", t):
+            self.info = True
+            return self._read_msgs(self._phone_msgs(m[1] or ""), True)
+        if m := re.fullmatch(r"(?:رد|ردي|ابعت|ابعتي)\s+(?:على|ل|لـ)\s*(.+?)\s+(?:وقول|وقوله|وقولها|وقولي|قول|قوله|قولها)\s+(.+)", t):
+            hits = ph.find(m[1], "", need_reply=True)
+            if not hits:
+                return None
+            await self._phone({"op": "reply", "key": hits[0]["key"], "text": m[2]}, on_step, f"Replying to {hits[0]['title']}")
+            return f"بعت الرد لـ {hits[0]['title']}."
+        return None
+
+    async def instant_pc_day(self, t: str, on_step):
+        """Your day on the PC, and gaming: play time, the graphics card, Game Bar clips, game mode."""
+        act = self.ctx.activity
+        if m := re.fullmatch(r"what (?:did|have) i (?:do|done|been doing)(?: on (?:the |my )?(?:pc|computer))?(?: (today|yesterday))?|(?:my |show )?screen ?time(?: (today|yesterday))?|how long (?:have i been|was i) on (?:the |my )?(?:pc|computer)(?: (today|yesterday))?|what did i work on(?: (today|yesterday))?", t):
+            self.info = True
+            return act.summary_text(m[1] or m[2] or m[3] or m[4] or "today")
+        if m := re.fullmatch(r"how (?:long|much time) (?:have i (?:been|spent)|did i spend|was i) (?:on|in|using|playing) (.+?)(?: (today|yesterday))?", t):
+            if not re.fullmatch(r"(?:the |my )?(?:pc|computer)", m[1]):
+                self.info = True
+                return act.summary_text(m[2] or "today", app=m[1])
+        if re.fullmatch(r"how long (?:have i been|did i) play(?:ing|ed)?(?: today)?|how much did i play(?: today)?|what (?:games )?did i play(?: today)?", t):
+            self.info = True
+            p, d = act.playing(), act.day()
+            if p:
+                return f"You've been playing {p['name']} for {activity.fmt(p['minutes'] * 60)}."
+            if d["games"]:
+                return "Today: " + ", ".join(f"{n} for {activity.fmt(v)}" for n, v in d["games"][:3]) + "."
+            return "No games today yet."
+        if re.fullmatch(r"(?:what(?:'s| is) )?(?:my |the )?(?:gpu|graphics card|video card)(?:'s)? (?:temp|temperature|usage|load|stats|status)|how(?:'s| is) (?:my |the )?(?:gpu|graphics card)(?: doing)?|how hot is (?:my |the )?(?:gpu|graphics card)", t):
+            self.info = True
+            return await asyncio.to_thread(gpu.sentence)
+        if re.fullmatch(r"clip (?:that|it|this)|record that|save (?:that|the last 30 seconds|a clip)|clip the last 30 seconds", t):
+            await self._game_keys("win+alt+g", on_step, "Game Bar: record that")
+            return "Clipped the last 30 seconds (Game Bar's “record that”: turn on background recording in Windows Settings, Gaming, Captures, if nothing was saved)."
+        if m := re.fullmatch(r"(start|stop) (?:screen |game )?recording", t):
+            await self._game_keys("win+alt+r", on_step, f"Game Bar: {m[1]} recording")
+            return "Recording." if m[1] == "start" else "Recording saved to Videos, Captures."
+        if re.fullmatch(r"(?:take a |grab a )?(?:game|in-game) screenshot|screenshot (?:the|this) game|capture (?:the|this) game", t):
+            await self._game_keys("win+alt+printscreen", on_step, "Game Bar: screenshot")
+            return "Screenshot saved to Videos, Captures."
+        if m := re.fullmatch(r"(?:turn |switch )?(on|off) game mode|game mode (on|off)|(?:start|enable) game mode|(?:stop|end|disable) game mode", t):
+            on = (m[1] or m[2]) == "on" if (m[1] or m[2]) else t.startswith(("start", "enable"))
+            if on:
+                await self.game_started({"name": act.game.get("name", ""), "since": time.time()}, manual=True)
+                return "Game mode on: alerts and phone pop-ups wait until you're done (calls and reminders still come through)."
+            await self.game_ended()
+            return "Game mode off."
+        return None
+
+    async def instant_pc_day_ar(self, t: str, on_step):
+        act = self.ctx.activity
+        if m := re.fullmatch(r"(?:انا\s+)?(?:عملت|كنت بعمل)\s+(?:اي|ايه|إيه|ايش)\s*(?:على\s+(?:ال)?(?:كمبيوتر|بي سي|جهاز))?\s*(النهارده|النهاردة|اليوم|امبارح|إمبارح)?|(?:انا\s+)?قعدت\s+(?:قد\s+)?(?:اي|ايه|إيه|كام)\s*(?:ساعه|ساعة)?\s+على\s+(?:ال)?(?:كمبيوتر|بي سي|جهاز)(?:\s+(النهارده|النهاردة|اليوم|امبارح))?", t):
+            self.info = True
+            w = m[1] or m[2] or ""
+            return act.summary_text("yesterday" if "مبارح" in w else "today", ar=True)
+        if m := re.fullmatch(r"(?:انا\s+)?(?:قعدت|لعبت)\s+(?:قد\s+)?(?:اي|ايه|إيه|كام)\s*(?:ساعه|ساعة)?\s+(?:على|في)\s+(.+?)(?:\s+(?:النهارده|النهاردة|اليوم))?", t):
+            self.info = True
+            return act.summary_text("today", ar=True, app=m[1])
+        if re.fullmatch(r"(?:انا\s+)?لعبت\s+(?:قد\s+)?(?:اي|ايه|إيه|كام)(?:\s+(?:النهارده|النهاردة|اليوم))?|(?:بقالي|بقالى)\s+(?:قد\s+)?(?:اي|ايه|كام)\s+بلعب", t):
+            self.info = True
+            p, d = act.playing(), act.day()
+            if p:
+                return f"بقالك {activity.fmt(p['minutes'] * 60, True)} بتلعب {p['name']}."
+            if d["games"]:
+                return "النهارده لعبت " + "، ".join(f"{n} {activity.fmt(v, True)}" for n, v in d["games"][:3]) + "."
+            return "ما لعبتش حاجة النهارده."
+        if re.fullmatch(r"(?:حراره|حرارة|درجة حرارة|درجه حراره)\s+(?:ال)?(?:كارت|كرت)\s+(?:ال)?(?:شاشه|شاشة)|(?:ال)?(?:كارت|كرت)\s+(?:ال)?(?:شاشه|شاشة)\s+(?:عامل|عاملة|عامله)\s+(?:ايه|اي|إيه)", t):
+            self.info = True
+            return await asyncio.to_thread(gpu.sentence, True)
+        if re.fullmatch(r"(?:سجل|سجلي|احفظ|احفظي)\s+(?:اللي\s+فات|الكليب|كليب|اخر\s+30\s+ثانيه|آخر\s+30\s+ثانية)|كليب", t):
+            await self._game_keys("win+alt+g", on_step, "Game Bar: record that")
+            return "حفظت آخر 30 ثانية."
+        if re.fullmatch(r"(?:صور|صوري|خد|خدي)\s+(?:ال)?(?:لعبه|لعبة|سكرين\s+(?:لل)?(?:لعبه|لعبة))", t):
+            await self._game_keys("win+alt+printscreen", on_step, "Game Bar: screenshot")
+            return "صورت اللعبة."
+        if m := re.fullmatch(r"(شغل|شغلي|فعل|فعلي|اقفل|اقفلي|وقف|وقفي)\s+(?:وضع|مود)\s+(?:ال)?(?:العاب|ألعاب|لعب|جيمنج|جيمينج)", t):
+            if m[1].startswith(("شغل", "فعل")):
+                await self.game_started({"name": act.game.get("name", ""), "since": time.time()}, manual=True)
+                return "وضع الألعاب اشتغل: التنبيهات هتستنى لحد ما تخلص، والمكالمات والتذكيرات هتوصلك."
+            await self.game_ended()
+            return "وضع الألعاب اتقفل."
+        return None
+
+    def _dictation(self, on: bool, lang: str) -> str:
+        """Dictation: the PC's microphone types what you say into the window in front."""
+        L = self.ctx.listener
+        if not on:
+            was = L.dictating
+            L.stop_dictation("Dictation stopped.")
+            if lang == "ar":
+                return "وقفت الكتابة." if was else "مش بكتب حاجة دلوقتي."
+            return "Dictation stopped." if was else "I wasn't dictating."
+        if not L.start_dictation():
+            return ("الإملاء محتاج محرك الكلام على الكمبيوتر: شغل «هاي نوفا» من الإعدادات مرة واحدة." if lang == "ar" else
+                    "Dictation needs the PC's speech engine. Turn on Hey Nova in Settings once, then ask again.")
+        return ("ماشي، بكتب كل اللي تقوله في الشباك اللي قدامك. قول «وقف الكتابة» لما تخلص." if lang == "ar" else
+                "Dictating. Click where the text should go, then talk. Say “new line” for a new line, "
+                "“scratch that” to delete the last bit, and “stop dictation” when you're done.")
+
     async def instant_system(self, t: str, on_step):
         """Mic, brightness, dark mode, windows, Settings pages and network, in English."""
+        if r := await self.instant_phone(t, on_step):
+            return r
+        if r := await self.instant_pc_day(t, on_step):
+            return r
+        if re.fullmatch(r"(?:start |begin |turn on )?(?:dictation|dictating)(?: mode)?|dictate(?: for me| this)?|(?:start )?typ(?:e|ing) (?:what|everything|whatever) i (?:say|tell you)", t):
+            return self._dictation(True, "en")
+        if re.fullmatch(r"(?:stop|end|finish|turn off|quit) (?:the )?(?:dictation|dictating|typing)(?: mode)?", t):
+            return self._dictation(False, "en")
         if m := re.fullmatch(r"(un)?mute (?:the |my )?(?:mic|microphone)|turn (on|off) (?:the |my )?(?:mic|microphone)|(?:mic|microphone) (on|off)", t):
             on = (not m[1]) if m[0].startswith(("mute", "unmute")) else (m[2] or m[3]) == "off"
             await asyncio.to_thread(system.set_mic_mute, on)
@@ -1040,6 +1369,14 @@ class Nova:
 
     async def instant_system_ar(self, t: str, on_step):
         """The same controls in Arabic."""
+        if r := await self.instant_phone_ar(t, on_step):
+            return r
+        if r := await self.instant_pc_day_ar(t, on_step):
+            return r
+        if re.fullmatch(r"(?:ابدأ|ابدا|ابدئي|شغل|شغلي)?\s*(?:ال)?(?:إملاء|املاء)|اكتب(?:ي)?(?:\s+لي|\s+ليا)?\s+(?:اللي|كل اللي|الكلام اللي)\s+(?:ب|ه|هـ)?(?:قول|اقول|أقول|قوله|اقوله|أقوله|بقوله|هقوله)", t):
+            return self._dictation(True, "ar")
+        if re.fullmatch(r"(?:وقف|وقفي|اوقف|أوقف|بطل|بطلي|خلص|خلصي|انهي|أنهي)\s+(?:ال)?(?:كتابه|كتابة|املاء|إملاء)", t):
+            return self._dictation(False, "ar")
         if m := re.fullmatch(r"(اكتم|اقفل|اقفلي|افتح|افتحي|شغل|شغلي)\s+(?:ال)?(?:مايك|ميكروفون|مايكروفون)", t):
             on = m[1] in ("اكتم", "اقفل", "اقفلي")
             await asyncio.to_thread(system.set_mic_mute, on)
@@ -1072,7 +1409,7 @@ class Nova:
             await asyncio.to_thread(system.open_settings, page)
             return "فتحت الإعدادات."
         if m := re.fullmatch(r"(صغر|صغري|كبر|كبري|روح على|روحي على|حولني على|حولني ل|افتحلي نافذة|وريني)\s+(.+)", t):
-            target = AR_APPS.get(m[2].strip(), m[2].strip())
+            target = ar_app(m[2])
             if ARABIC.search(target):
                 return None
             act = "minimize" if m[1].startswith("صغر") else "maximize" if m[1].startswith("كبر") else "focus"
@@ -1135,6 +1472,100 @@ class Nova:
             pass
         text = await self.run_routine(r, step)
         await self.notify(text, "routine", f"Routine: {r['name']}", toast=False)
+
+    # ------------------------------------------------------------ routines that start by themselves
+    async def _check_auto_routines(self):
+        now = datetime.now()
+        hm, today, wd = now.strftime("%H:%M"), now.strftime("%Y-%m-%d"), now.weekday()
+        for r in load_routines():
+            if r.get("at") != hm:
+                continue
+            days = r.get("days", "daily")
+            if (days == "weekdays" and wd >= 5) or (days == "weekends" and wd < 5):
+                continue
+            key = "at:" + r["name"]
+            if self.auto_fired.get(key) == today:
+                continue
+            self.auto_fired[key] = today
+            asyncio.create_task(self.run_routine_background(r))
+
+    async def app_opened(self, info: dict):
+        """An app or game came to the front: run routines set to start with it (once each time it's opened)."""
+        import apps
+        have = apps.norm(info.get("app", "")) + " " + apps.norm(info.get("exe", ""))
+        for r in load_routines():
+            want = apps.norm(r.get("app", ""))
+            if not want:
+                continue
+            hit = want in have or want == apps.initials(info.get("app", "")) \
+                or apps.score(r["app"], {"name": info.get("app", ""), "kind": "exe", "exe": info.get("exe", "")}) >= 0.8
+            key = "app:" + r["name"]
+            if hit and self.auto_fired.get(key) != info.get("pid"):
+                self.auto_fired[key] = info.get("pid")
+                asyncio.create_task(self.run_routine_background(r))
+
+    # ------------------------------------------------------------ game mode
+    async def game_started(self, g: dict, manual: bool = False):
+        a = self.ctx.cfg["assistant"]
+        if self.gaming or not (manual or a.get("game_mode", True)):
+            return
+        self.gaming, self.game, self.held, self.game_restore = True, g, [], {}
+        print(f"[nova] game mode: {g.get('name')}")
+        for b in list(self.brains.values()):     # give the game the memory the AI was using
+            if b.running() and not b.lock.locked():
+                await b.stop()
+        ph = self.ctx.phone
+        if a.get("game_dnd") and ph.online() and not ph.status.get("dnd"):
+            await ph.send({"op": "dnd", "on": True})
+            self.game_restore["dnd"] = True
+        if a.get("game_power"):
+            try:
+                old = await asyncio.to_thread(system.power_plan)
+                if old and await asyncio.to_thread(system.set_power_plan, "high"):
+                    self.game_restore["power"] = old
+            except Exception as e:
+                print(f"[nova] power plan: {e}")
+        await self.ctx.broadcast({"type": "game", "game": self.game_public()})
+
+    async def game_ended(self, g: dict = None):
+        if not self.gaming:
+            return
+        g = g or self.game
+        self.gaming = False
+        played = g.get("played") or time.time() - g.get("since", time.time())
+        if self.game_restore.get("dnd"):
+            await self.ctx.phone.send({"op": "dnd", "on": False})
+        if self.game_restore.get("power"):
+            await asyncio.to_thread(system.set_power_plan, self.game_restore["power"])
+        held, self.held, self.game = self.held, [], {}
+        await self.ctx.broadcast({"type": "game", "game": {}})
+        parts = []
+        msgs = [n for n in held if isinstance(n, dict) and n.get("title") is not None]
+        if msgs:
+            who = []
+            for n in msgs:
+                w = n.get("title") or n.get("app")
+                if w and w not in who:
+                    who.append(w)
+            parts.append(f"{len(msgs)} message{'s' * (len(msgs) != 1)} came in, from {', '.join(who[:4])}")
+        alerts = [h["text"] for h in held if isinstance(h, dict) and h.get("kind")]
+        if alerts:
+            parts.append("; ".join(alerts[:3]))
+        if parts or played > 600:
+            text = (f"You played {g['name']} for {activity.fmt(played)}." if g.get("name")
+                    else f"Game mode was on for {activity.fmt(played)}.")
+            if parts:
+                text += " While you played: " + ". ".join(parts) + "."
+            await self.notify(text, "game", "Game over", toast=False)
+        asyncio.get_running_loop().call_later(20, lambda: asyncio.ensure_future(self.prewarm()))
+
+    def game_public(self) -> dict:
+        g = self.game
+        return {"name": g.get("name", ""), "since": g.get("since", 0)} if self.gaming else {}
+
+    async def _game_keys(self, combo: str, on_step, label: str):
+        await on_step(label)
+        await asyncio.to_thread(control.press, combo)
 
     # ------------------------------------------------------------ phone helpers
     async def ring_phone(self):
@@ -1302,6 +1733,10 @@ class Nova:
             tick += 1
             try:
                 await self._fire_reminders()
+                if tick % 15 == 1:
+                    await self._check_auto_routines()
+                if tick % 30 == 0 and self.light():
+                    await asyncio.to_thread(self.ctx.listener.unload_if_idle)
                 if tick % 3 == 0:
                     await self._check_downloads()
                 if tick % 5 == 0:

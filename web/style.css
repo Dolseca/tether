@@ -433,3 +433,84 @@ html.mini .askbar { bottom: 8px; }
   .win-acts { width: 100%; }
   .win-acts .btn { flex: 1; }
 }
+
+/* ---------------------------------------------------------------- 3.5: learning, the phone link */
+.toggle > span small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+.toggle > span { min-width: 0; }
+.offer { margin: 10px 0 4px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.offer p { margin: 0 0 8px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.offer b { color: var(--text); font-weight: 600; }
+.learned h3 { margin: 16px 0 0; color: var(--text); font-size: 14px; }
+.learned h3:first-child { margin-top: 0; }
+.wordchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.wordchips:empty { display: none; }
+.wordchips span { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 2px 2px 2px 9px; border-radius: 6px;
+  background: var(--panel-2); font-size: 13px; overflow-wrap: anywhere; }
+.wordchips button { background: none; border: 0; color: var(--muted); cursor: pointer; font: inherit; padding: 2px 6px; min-height: 0; }
+.wordchips button:hover { color: var(--bad); }
+.fixform { flex-wrap: nowrap; }
+.fixform input { flex: 1 1 0; min-width: 0; }
+.fixform .arrow { color: var(--muted); flex: none; }
+@media (max-width: 380px) { .fixform { flex-wrap: wrap; } .fixform .arrow { display: none; } }
+.fix-pair { display: flex; gap: 8px; align-items: baseline; min-width: 0; flex-wrap: wrap; }
+.fix-pair s { color: var(--muted); text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.learned .list.compact { margin: 8px 0; }
+
+.conn-dot { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; margin-top: 18px; white-space: nowrap; }
+.conn-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.conn-dot.on { color: var(--ok); }
+.conn-dot.on::before { background: var(--ok); }
+.phone-card { display: grid; gap: 10px; }
+.phone-stat { margin: 0; font-size: 14px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.phone-stat span { white-space: nowrap; }
+.phone-stat .low { color: var(--bad); }
+.phone-card .hint:empty { display: none; }
+.btn[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.notifs .item { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px !important; align-items: start !important; }
+.notifs .n-head { font-size: 12px; color: var(--muted); display: flex; gap: 8px; min-width: 0; }
+.notifs .n-head b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.notifs .n-text { grid-column: 1; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 6.2em; overflow: hidden; }
+.notifs .n-acts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
+.notifs form { grid-column: 1 / -1; margin: 4px 0 0; }
+
+.chips button.foryou { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.chips button.foryou::before { content: "↻ "; color: var(--accent); }
+.bubble .fix { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 0 0 4px; font: inherit; font-size: 12px; min-height: 0; }
+.bubble .fix:hover { color: var(--accent); }
+.bubble .fixbox { display: flex; gap: 6px; margin-top: 6px; }
+.bubble .fixbox input { flex: 1; min-width: 0; }
+.list.compact.notifs { margin: 10px 0 22px; }
+#plSetup.hidden + .field { margin-top: 0; }
+#plSetup > .btn { width: 100%; margin-top: 8px; }
+
+/* ---------------------------------------------------------------- 3.5: calls, picked apps, gaming, your day */
+.callbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; margin: 0 0 10px;
+  border-radius: var(--radius); border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.callbar > span { flex: 1 1 140px; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
+.card h3.sub { margin: 16px 0 0; color: var(--text); font-size: 14px; }
+.applist { list-style: none; margin: 8px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 12px;
+  max-height: 260px; overflow-y: auto; }
+.applist:empty { display: none; }
+.applist .check { color: var(--text); padding: 5px 0; width: 100%; min-width: 0; }
+.applist .check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#paSearch { width: 100%; margin-top: 6px; }
+#paMore { margin: 0 0 6px; }
+.today-total { margin: 0 0 8px; font-size: 14px; }
+.daybars { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.daybars:empty { display: none; }
+.daybars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; font-size: 13px; }
+.daybars .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.daybars .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+.daybars i { grid-column: 1 / -1; display: block; height: 4px; border-radius: 2px; background: var(--muted); opacity: .55; }
+.daybars li.game i { background: var(--accent); opacity: 1; }
+.daybars li.game .n::after { content: " · game"; color: var(--accent); font-size: 11.5px; }
+.auto-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.auto-row .hint { margin: 0; flex: 0 0 auto; }
+.auto-row input[type=time] { flex: 0 0 auto; width: auto; }
+.auto-row select { flex: 0 0 auto; width: auto; }
+.auto-row input:not([type=time]) { flex: 1 1 180px; min-width: 0; }
+#gameChip { cursor: default; }
+#gameChip { min-width: 0; flex: 0 1 auto; }
+#gameChip .gname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 200px; }
+@media (max-width: 560px) { #gameChip .gname { display: none; } }
+.top #gameChip { margin-left: auto; }

@@ -10,10 +10,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- The phone link: Do Not Disturb / silent from the PC. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Decline or answer a call from the PC when the call notification has no button for it. -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <!-- The list of apps you pick from for the phone link (only apps with an icon on the home screen). -->
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
     </queries>
 
     <application
@@ -63,6 +69,16 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- The phone link: notifications, battery and ringer to your PC, replies and commands back.
+             Off until you allow "Notification access" for Tether. -->
+        <service
+            android:name=".PhoneLink"
+            android:exported="true"
+            android:label="Tether phone link"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+        </service>
 
         <receiver android:name=".UpdateReceiver" android:exported="false" />
         <receiver android:name=".UpdatedReceiver" android:exported="false">

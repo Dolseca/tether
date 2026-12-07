@@ -52,6 +52,15 @@ Tap the glowing orb (or the mic) and talk, or type. On the PC, just say **"Hey N
 | "Create a routine called movie night: volume 50, open Netflix" | She builds routines for you |
 | "Remember my brother's birthday is March 3" | Saved to her memory (Settings → What she remembers) |
 | "Explain how black holes form" | Hard questions automatically go to a smarter model |
+| "Any new messages?" · "what did Sara say?" · "reply to Sara saying on my way" | Reads and answers your **phone's** messages from the PC (needs the phone link, below) |
+| "Put my phone on silent" · "turn on do not disturb" · "what's my phone battery?" | Controls the phone from the PC |
+| "Start dictation" … "new line" … "scratch that" … "stop dictation" | Types what you say into the window in front, in English or Arabic |
+| "No, I said open RDR2" · "لا، قلت افتح سبوتيفاي" | She does what you meant **and learns** the word she misheard |
+| "Who's calling?" · "decline the call" · "answer it" · "ارفض المكالمة" | She says who's calling your phone; decline or answer from the PC |
+| "Read my notifications" · "اقرالي الاشعارات" | Reads the notifications from the phone apps you picked |
+| "What did I do today?" · "how long was I on Discord?" · "عملت ايه النهارده" | Your day on the PC: time, apps and games |
+| "Clip that" · "start recording" · "game screenshot" · "GPU temperature" | Gaming: Xbox Game Bar clips and screenshots, graphics card load and temperature |
+| "My favourite game is Elden Ring" · "I prefer Spotify for music" | She remembers it by herself and uses it from then on |
 
 **How she works:** simple commands run instantly on the PC (under half a second). Everything else goes to **Claude through your own Claude Code login** (no API key, nothing extra to pay), kept running in the background. Her reply **streams**: she starts speaking the first sentence while still writing the rest, and says a quick "let me look" before slow steps. With the **Auto** brain she uses the fast model for chit-chat, the smarter one for anything that needs the PC or some thought, and the smartest when you say "think hard". The brain is started in the background before you ask, so the first answer is quick too. If something isn't where she expects, she keeps trying (searches the drives, tries another name) before she asks you. Both brains share one conversation, including your instant commands. Claude gets a fixed set of Tether tools (volume, apps, screenshot, files, lists, routines, reminders, memory, clipboard, weather, power, Claude Code tasks…) through a local MCP connection and nothing else.
 
@@ -64,6 +73,18 @@ Tap the glowing orb (or the mic) and talk, or type. On the PC, just say **"Hey N
 - *"Hey Nova" on the PC* (Settings → *Listen for "Hey Nova" on the PC*): she listens in the background, even with every window closed, and understands you with **Whisper running on your PC** (accurate, offline, and it knows the names of your apps and games). Say it in one go ("Hey Nova, open rdr2") or say her name, wait for the chime, then talk. When she asks you something back, just answer: she keeps listening for a few seconds.
 - *PC shortcut* (default Ctrl+Alt+N, change it in Settings) and the PC app's mic button: a chime, then talk; she answers through the PC speakers.
 - The first time, the PC downloads the speech engine (about 110 MB) and a speech model (about 250 MB for *Accurate*). Pick *Fast* or *Most accurate* in Settings.
+
+**She learns:** say "no, I said …" after a mistake, or tap **Fix** under something you said, and she learns which words she misheard; from then on she hears them right, by voice on the PC or the phone. Names and words she should know can be added in Settings → *What she learned*. She also notices what you ask for at different times of day and puts it first in the quick buttons. All of it stays on your PC (`learned.json`) and can be removed there.
+
+**Arabic and English:** she tells the two apart by herself on the PC, and the Android app can send what you say to the PC's speech engine (Settings → *Hear me with the PC's speech engine*), which understands names, Arabic and mixed speech much better than the phone's own recogniser. With an **NVIDIA graphics card**, Settings offers *Use the graphics card*: the best speech model (Whisper large-v3-turbo), much better at accents and Arabic and quicker. It downloads about 2 GB once (NVIDIA's maths library from its official Python package, and the model); if the card can't run it, she goes back to the processor by herself.
+
+**Gaming:** when a game is in front (Steam, Epic, game folders, or anything full screen from a games folder), **game mode** holds alerts and phone pop-ups until you stop (calls and your reminders still come through), frees the AI's memory for the game, and can put the phone on Do Not Disturb and switch Windows to High performance (Settings → *Gaming and speed*). When you stop, she tells you what you missed. The PC tab and the HUD show the graphics card's load and temperature (NVIDIA). Routines can start by themselves when a game or app opens ("Gaming mode" when RDR2 starts) or at a time on chosen days.
+
+**Your day:** the PC tab's *Today* card shows how long you've been at the PC and which apps and games you used. It counts the app in front only while you're there (not when you're away), keeps app names and minutes on your PC for 14 days, and can be turned off or forgotten.
+
+**Light:** with *Light mode* (on by default) she keeps one AI process ready instead of two (about 200 MB less) and frees the speech models after 10 quiet minutes; the orb draws 12 times a second instead of 60 while she's idle, and the phone link checks in once a minute.
+
+**Phone link (Android):** turn on notification access for Tether once (Settings → *Phone link* in the phone app). Then pick which apps she reads (Settings → *Phone link → Apps she reads*; messaging apps until you pick): only those apps' notifications leave the phone. The PC's **Sync** tab shows your phone's battery, ringer and those notifications; you can reply, switch silent / vibrate / do not disturb, send a link, make it ring, and **decline or answer calls** (she says who's calling), and Nova can do all of it by voice. New messages can pop up on the PC or be read out (Settings → *Phone link*). Notifications are kept only in the PC's memory and are gone when Tether restarts.
 
 **HUD:** the **HUD** button opens a full-screen sci-fi dashboard: the orb, a big clock, weather, live CPU/memory/disk/battery rings, reminders, to-dos and Claude activity. Nice on a second monitor or an old tablet.
 
@@ -175,6 +196,7 @@ On home Wi-Fi Tether works out of the box. To reach your PC from anywhere, and t
 - Her voice is generated by Microsoft's online speech service (the text of each reply is sent there). Choose "This device's own voice (offline)" in Settings to avoid that.
 - Voice input on the **PC** (Hey Nova, the shortcut, the PC app's mic) is recognised **on your PC** by Whisper; the audio never leaves it. Only the words she heard go to Claude, like typing them. The speech engine and models are downloaded once from this project's GitHub release and from Hugging Face.
 - Voice input in a **browser** uses the browser's speech service (Google on Chrome/Edge, Apple on Safari); the browser page's own "Hey Nova" sends audio there the whole time it's on.
+- The **phone link** sends only the notifications of the apps you picked (app, sender, text), and the list of app names on the phone so you can pick, to your PC only, over your own network; the PC keeps them in memory, never on disk. When the Android app sends your voice to the PC to be heard, the audio goes only to your PC and is not saved.
 - Weather comes from wttr.in (it sees your city, or guesses it from your internet address).
 - Everything else (clipboard, files, memory, reminders, history) stays on your PC in `%LOCALAPPDATA%\Tether\data` (the app) or `pc/data/` (from source).
 - The Android app talks only to your PC and to GitHub (for its updates). Finding your PC means asking each address on your own Wi-Fi "are you Tether?"; nothing leaves your network.
@@ -230,7 +252,11 @@ pc/            Python server (aiohttp)
   mcp.py       The MCP endpoint that serves those tools to Claude
   updater.py   Auto-update from GitHub releases
   voice.py     Neural text-to-speech (edge-tts), PC speaker playback
-  listen.py    "Hey Nova" on the PC: wake word + Whisper speech recognition (faster-whisper)
+  listen.py    "Hey Nova" on the PC: wake word + Whisper speech recognition (faster-whisper), dictation, GPU
+  learn.py     What she learns: misheard words, names to listen for, habits for the quick buttons
+  phone.py     The phone link: notifications, battery, ringer, calls, and commands for the phone
+  activity.py  Your day on the PC (app in front, minutes, games) and game detection
+  gpu.py       NVIDIA graphics card stats through the driver's NVML
   apps.py      Every app and game on the PC (Start menu, Steam, Epic, all drives), nicknames, drive labels
   clipboard_win.py, control.py, claude_bridge.py, push.py, config.py
 web/           The app (plain HTML/CSS/JS, no build step): app.js, nova.js (voice, orb, HUD, wake word),

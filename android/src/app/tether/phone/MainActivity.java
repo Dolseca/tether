@@ -12,6 +12,9 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -36,6 +39,7 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -52,7 +56,8 @@ import java.util.regex.Pattern;
  */
 public class MainActivity extends Activity {
     private static final String SETUP = "file:///android_asset/setup.html";
-    private static final int REQ_MIC = 1, REQ_NOTIF = 2, REQ_FILE = 3;
+    private static final int REQ_MIC = 1, REQ_NOTIF = 2, REQ_FILE = 3, REQ_CALLS = 4;
+    private boolean pendingCallAsk;   // after turning on the phone link: may the PC decline calls?
     private static final String CH_ALERTS = "alerts", CH_FILES = "files";
 
     static MainActivity current;
@@ -69,6 +74,9 @@ public class MainActivity extends Activity {
     private int srSession;
     private String[] pendingListen;          // {lang, interim} waiting for the mic permission / for the app to be open
     private ValueCallback<Uri[]> fileCb;
+    private volatile boolean recStop;
+    private volatile int recSession;
+    private boolean pendingRecord;           // waiting for the mic permission
 
     // ------------------------------------------------------------------ lifecycle
     @Override
@@ -117,18 +125,33 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         web.onResume();
+        if (pendingRecord && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            pendingRecord = false;
+            record();
+        }
         if (pendingListen != null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             String[] p = pendingListen;
             pendingListen = null;
             listen(p[0], Boolean.parseBoolean(p[1]));
         }
+        if (pendingCallAsk && PhoneLink.enabled(this)) {
+            pendingCallAsk = false;
+            askCallPermission();
+        }
         if (!appBase.isEmpty()) Updater.auto(this);
+    }
+
+    private void askCallPermission() {
+        if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.ANSWER_PHONE_CALLS}, REQ_CALLS);
     }
 
     @Override
     protected void onPause() {
         resumed = false;
         cancelListening(true);
+        recStop = true;
+        web.onPause();   // stops animations while the app is in the background (the connection to the PC stays)
         super.onPause();
     }
 
@@ -280,6 +303,12 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         if (req != REQ_MIC) return;
         boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
+        if (pendingRecord) {
+            pendingRecord = false;
+            if (ok) record();
+            else { js("__tetherSR.error('not-allowed')"); js("__tetherSR.end()"); }
+            return;
+        }
         String[] p = pendingListen;
         pendingListen = null;
         if (ok && p != null) listen(p[0], Boolean.parseBoolean(p[1]));
@@ -383,6 +412,103 @@ public class MainActivity extends Activity {
         it.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, interim);
         it.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         sr.startListening(it);
+    }
+
+    // ------------------------------------------------------------------ hearing on the PC
+    /** Records what you say (16 kHz, until you stop talking) and lets the PC's Whisper hear it: English and
+     *  Arabic told apart by themselves, far more accurate than the phone's own recogniser. */
+    void record() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingRecord = true;
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        recStop = true;   // a recording already running ends
+        final int session = ++recSession;
+        new Thread(() -> runRecord(session), "tether-rec").start();
+    }
+
+    private void runRecord(int session) {
+        final int rate = 16000, frame = 480;     // 30 ms frames
+        AudioRecord ar;
+        try {
+            int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            ar = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+            if (ar.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("mic busy");
+        } catch (Exception e) {
+            js("__tetherSR.error('audio-capture')");
+            js("__tetherSR.end()");
+            return;
+        }
+        recStop = false;
+        ByteArrayOutputStream pcm = new ByteArrayOutputStream(rate * 2 * 8);
+        short[] buf = new short[frame];
+        byte[] bytes = new byte[frame * 2];
+        double floor = -1;
+        boolean speech = false;
+        int voicedMs = 0, silentMs = 0, elapsed = 0;
+        try {
+            ar.startRecording();
+            js("__tetherSR.start()");
+            while (!recStop && session == recSession && elapsed < 20000) {
+                int n = ar.read(buf, 0, frame);
+                if (n <= 0) continue;
+                double sum = 0;
+                for (int i = 0; i < n; i++) {
+                    sum += (double) buf[i] * buf[i];
+                    bytes[2 * i] = (byte) buf[i];
+                    bytes[2 * i + 1] = (byte) (buf[i] >> 8);
+                }
+                pcm.write(bytes, 0, n * 2);
+                elapsed += n * 1000 / rate;
+                double rms = Math.sqrt(sum / n);
+                // a noise floor that follows the room, and speech = clearly louder than it
+                if (floor < 0) floor = rms;
+                else if (!speech || rms < floor) floor = rms < floor ? rms : floor * 0.995 + rms * 0.005;
+                boolean loud = rms > Math.max(floor * 2.8, 260);
+                if (loud) { voicedMs += 30; silentMs = 0; if (voicedMs >= 150) speech = true; }
+                else { voicedMs = Math.max(0, voicedMs - 15); if (speech) silentMs += 30; }
+                if (speech && silentMs >= 900) break;           // you stopped talking
+                if (!speech && elapsed > 7000) break;           // nothing said
+                if (elapsed % 90 == 0) js("window.__tetherLevel&&__tetherLevel(" + Math.min(1.0, rms / 5000.0) + ")");
+            }
+        } finally {
+            try { ar.stop(); } catch (Exception ignored) { /* already stopped */ }
+            ar.release();
+        }
+        if (session != recSession) return;
+        if (!speech && !recStop) { js("__tetherSR.error('no-speech')"); js("__tetherSR.end()"); return; }
+        js("window.__tetherHearing&&__tetherHearing()");
+        String text = "", err = "network";
+        try {
+            Pairing p = Pairing.load(this);
+            String base = appBase.isEmpty() ? p.base : appBase;
+            java.net.HttpURLConnection con = Net.open(base + "/api/hear", 6000);
+            con.setReadTimeout(40000);
+            try {
+                byte[] data = pcm.toByteArray();
+                con.setRequestMethod("POST");
+                con.setDoOutput(true);
+                con.setRequestProperty("Content-Type", "audio/l16; rate=16000");
+                con.setRequestProperty("X-Tether-Token", p.token);
+                con.setFixedLengthStreamingMode(data.length);
+                try (OutputStream out = con.getOutputStream()) { out.write(data); }
+                int st = con.getResponseCode();
+                JSONObject j = new JSONObject(Net.read(st < 400 ? con.getInputStream() : con.getErrorStream(), 1 << 20));
+                if (st == 200) text = j.optString("text");
+                else if (st == 503) err = "pc-busy";
+            } finally {
+                con.disconnect();
+            }
+        } catch (Exception e) {
+            android.util.Log.w("Tether", "hear on PC: " + e);
+        }
+        if (session != recSession) return;
+        if (!text.isEmpty()) js("__tetherSR.result(" + q(text) + ",true)");
+        else if ("pc-busy".equals(err)) js("__tetherSR.error('pc-busy')");
+        else js("__tetherSR.error(" + q(speech ? "no-match" : "no-speech") + ")");
+        js("__tetherSR.end()");
     }
 
     void cancelListening(boolean tellPage) {
@@ -602,6 +728,49 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void cancelListening() {
             if (onApp()) main.post(() -> MainActivity.this.cancelListening(false));
+        }
+
+        @JavascriptInterface
+        public void record() {
+            if (onApp()) main.post(MainActivity.this::record);
+        }
+
+        @JavascriptInterface
+        public void stopRecording() {
+            recStop = true;
+        }
+
+        @JavascriptInterface
+        public void cancelRecording() {
+            recSession++;
+            recStop = true;
+        }
+
+        /** The phone link (notifications, battery, ringer, replies from the PC). */
+        @JavascriptInterface
+        public String linkState() {
+            if (!onApp()) return "{}";
+            try {
+                return new JSONObject().put("enabled", PhoneLink.enabled(MainActivity.this))
+                        .put("connected", PhoneLink.connected).put("pc", PhoneLink.pcOnline)
+                        .put("calls", checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED).toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void openLinkSettings() {
+            if (onApp()) main.post(() -> {
+                if (PhoneLink.enabled(MainActivity.this)
+                        && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                    askCallPermission();
+                    return;
+                }
+                pendingCallAsk = true;
+                try { startActivity(PhoneLink.settingsIntent(MainActivity.this)); }
+                catch (Exception e) { Toast.makeText(MainActivity.this, "Open Settings > Notifications > Notification access", Toast.LENGTH_LONG).show(); }
+            });
         }
 
         @JavascriptInterface
