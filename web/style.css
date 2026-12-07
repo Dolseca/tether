@@ -317,3 +317,5 @@ html.mini .askbar { bottom: 8px; }
 /* pairing code for the phone app */
 .pair-code { font: 700 40px/1.1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 6px; margin: 12px 0 4px; color: var(--accent); }
 #pairCodeBox .qr { margin-top: 6px; }
+
+[hidden] { display: none !important; }

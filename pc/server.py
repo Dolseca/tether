@@ -34,7 +34,7 @@ import updater
 import voice
 from claude_bridge import ClaudeBridge
 
-VERSION = "3.1.1"
+VERSION = "3.1.2"
 URL_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 STATE_PATH = config.DATA_DIR / "state.json"

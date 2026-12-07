@@ -125,7 +125,7 @@ Add your project folders in **Settings → Claude projects**, then use the **Cla
 Both apps check GitHub for a new release every few hours.
 
 - **PC:** Settings → **Updates** shows what's new, and Nova tells you. By default it **installs itself** the next time nothing is running (no question in progress, no Claude task, no pending approval): it downloads the new Tether-PC.zip, closes, swaps the files and opens again. Your settings, pairing, memory, lists and history are kept. You can also say *"Nova, check for updates"* or *"update yourself"*, or turn automatic installs off in Settings.
-- **Phone:** the app updates itself when you open it (Android may ask you to confirm once). Settings → *check for an app update* checks right away.
+- **Phone:** the app updates itself when you open it. The first time, Android asks you to allow Tether to install apps (*Allow from this source*); after that updates go through by themselves, and a notification says when it's done. Settings → *check for an app update* checks right away.
 - A source copy updates its files from the release; a `git clone` uses `git pull --ff-only`, so local changes are never overwritten.
 
 **Publishing a new version** (for the maintainer): commit nothing by hand, just run
